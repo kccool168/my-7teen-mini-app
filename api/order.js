@@ -26,6 +26,7 @@
 import getClient from './_redis.js';
 import { formatGroupMessage, formatReceiptMessage, groupKeyboard, computeSubDates, clampSubStartDate, todayInPhnomPenh, nowTimePhnomPenh } from './_format.js';
 import { pushOrderToSheet, pushLoyaltyToSheet } from './_sheets.js';
+import { getSoldOut, slugify } from './_menu.js';
 
 const STAMPS_NEEDED = 6;
 const MIN_STAMP_PRICE = 1.25; // cups priced below this don't earn a stamp
@@ -83,6 +84,18 @@ export default async function handler(req, res) {
 
   if (!isSubscription && nowTimePhnomPenh().hour === 7) {
         return res.status(423).json({ ok: false, error: 'Orders are paused 7:00-8:00 AM while delivery is on the way. Please try again after 8:00 AM.' });
+  }
+
+  // Reject drinks the owner has marked Out of Stock, in case a customer still
+  // has an older copy of the menu open.
+  try {
+    const soldOutIds = await getSoldOut(await getClient());
+    const blocked = order.items.find((it) => it && (soldOutIds.indexOf(String(it.id)) !== -1 || soldOutIds.indexOf(slugify(it.name)) !== -1));
+    if (blocked) {
+      return res.status(409).json({ ok: false, error: (blocked.name || 'A drink in your bag') + ' is out of stock right now. Please remove it and try again.' });
+    }
+  } catch (err) {
+    console.error('Sold-out check failed, allowing order', err);
   }
 
   const remark = typeof order.remark === 'string' ? order.remark.trim().slice(0, 50) : '';
