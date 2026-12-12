@@ -284,7 +284,14 @@
 .sub-date-chip{background:var(--glass-accent)!important;backdrop-filter:var(--glass-blur-sm);-webkit-backdrop-filter:var(--glass-blur-sm);border:var(--glass-accent-border)}
 .stamp-badge{background:var(--glass-bg)!important;backdrop-filter:var(--glass-blur-sm);-webkit-backdrop-filter:var(--glass-blur-sm);border:1px solid var(--glass-border);box-shadow:var(--glass-highlight)}
 .undo-toast{background:rgba(43,36,32,.72)!important;backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);border:1px solid rgba(255,255,255,.15);box-shadow:var(--glass-highlight),0 8px 24px rgba(0,0,0,.25)!important}
-  </style>
+  
+.item-thumb,.grid-thumb{position:relative}
+.new-badge{position:absolute;top:6px;left:6px;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.06em;color:#fff;background:linear-gradient(135deg,#FF6B8B,#E8456B);box-shadow:0 2px 8px rgba(232,69,107,.4)}
+.sold-out{opacity:.6!important;filter:grayscale(.85)}
+.sold-out .item-thumb img,.sold-out .grid-thumb img{opacity:.7}
+.oos-pill{align-self:center;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;color:#8A7F78;background:rgba(138,127,120,.15);white-space:nowrap}
+.sold-out .grid-ctrl{display:flex;justify-content:center;padding-bottom:8px}
+</style>
 </head>
 <body>
 <div id="app">
@@ -326,13 +333,14 @@
     { id:'coffee-cream', name:'Coffee Cream', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\ncoffee cream', photo:'assets/coffee-cream.jpg' },
     { id:'egg-coffee-cream', name:'Egg Coffee Cream', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\negg coffee cream', photo:'assets/egg-coffee-cream.jpg' },
     { id:'salted-coffee-cream', name:'Salted Coffee Cream', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\nsalted coffee cream', photo:'assets/salted-coffee-cream.jpg' },
-    { id:'coconut-cafe', name:'Coconut Cafe', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\ncoconut cafe' },
-    { id:'coconut-cafe-cream', name:'Coconut Cafe Cream', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\ncoconut cafe cream' },
+    { id:'coconut-cafe', name:'Coconut Cafe', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\ncoconut cafe', soldOut:true },
+    { id:'coconut-cafe-cream', name:'Coconut Cafe Cream', desc:'', price:1.5, category:'Coffee', imgLabel:'photo:\ncoconut cafe cream', soldOut:true },
     // Matcha
     { id:'pure-coconut-matcha', name:'Pure Coconut Matcha', desc:'', price:1.75, category:'Matcha', imgLabel:'photo:\npure coconut matcha', photo:'assets/pure-coconut-matcha.jpg' },
     { id:'matcha-strawberry', name:'Matcha Strawberry', desc:'', price:1.75, category:'Matcha', imgLabel:'photo:\nmatcha strawberry', photo:'assets/matcha-strawberry.jpg' },
     { id:'matcha-latte', name:'Matcha Latte', desc:'', price:1.75, category:'Matcha', imgLabel:'photo:\nmatcha latte', photo:'assets/matcha-latte.jpg' },
     // Tea & Refreshment
+    { id:'strawberry-cloud-latte', name:'Strawberry Cloud Latte', desc:'', price:1.75, category:'Tea & Refreshment', imgLabel:'photo:\nstrawberry cloud latte', photo:'assets/strawberry-cloud-latte.jpg', isNew:true },
     { id:'honey-lemon-tea', name:'Honey Lemon Tea', desc:'', price:1.5, category:'Tea & Refreshment', imgLabel:'photo:\nhoney lemon tea', photo:'assets/honey-lemon-tea.jpg' },
     { id:'soda-yuzu', name:'Soda Yuzu', desc:'', price:1.5, category:'Tea & Refreshment', imgLabel:'photo:\nsoda yuzu', photo:'assets/soda-yuzu.jpg' },
     { id:'fresh-passion-juice', name:'Fresh Passion Juice', desc:'', price:1.25, category:'Tea & Refreshment', imgLabel:'photo:\nfresh passion juice', photo:'assets/fresh-passion-juice.jpg' },
@@ -349,7 +357,6 @@
     { id:'plum-tea', name:'Plum Tea', desc:'', price:1.25, category:'Tea & Refreshment', imgLabel:'photo:\nplum tea', photo:'assets/plum-tea.jpg' },
     { id:'strawberry-tea', name:'Strawberry Tea', desc:'', price:1.25, category:'Tea & Refreshment', imgLabel:'photo:\nstrawberry tea', photo:'assets/strawberry-tea.jpg' },
     { id:'strawberry-soda-pop', name:'Strawberry Soda Pop', desc:'', price:1.5, category:'Tea & Refreshment', imgLabel:'photo:\nstrawberry soda pop', photo:'assets/strawberry-soda-pop.jpg' },
-    { id:'strawberry-cloud-latte', name:'Strawberry Cloud Latte', desc:'', price:1.75, category:'Tea & Refreshment', imgLabel:'photo:\nstrawberry cloud latte', photo:'assets/strawberry-cloud-latte.jpg' },
   ];
   var CATEGORIES = ['Coffee','Matcha','Tea & Refreshment'];
   var DRINK_CATEGORIES = ['Coffee','Matcha','Tea & Refreshment'];
@@ -514,7 +521,7 @@
   function goRewards(){ setState({ screen: 'rewards' }); }
   function setCategory(c){ setState({ category: c }); }
   function setMenuLayout(v){ setState({ menuLayout: v }); }
-  function openItem(id){ setState({ screen: 'item', selectedItemId: id, itemQty: 1, sugar: '100%', addons: {}, editingCartKey: null }); }
+  function openItem(id){ var _m = MENU.find(function(x){ return x.id === id; }); if (_m && _m.soldOut) return; setState({ screen: 'item', selectedItemId: id, itemQty: 1, sugar: '100%', addons: {}, editingCartKey: null }); }
   function openCartItemForEdit(key){
     var e = state.cart[key];
     if (!e) return;
@@ -546,6 +553,7 @@
   function setPickupSlot(v){ setState({ pickupSlot: v }); }
 
   function addToCart(){
+    var _sm = MENU.find(function(x){ return x.id === state.selectedItemId; }); if (_sm && _sm.soldOut) return;
     haptic('light');
     var id = state.selectedItemId, qty = state.itemQty, sugar = state.sugar, addons = state.addons;
     var key = cartKey(id, sugar, addons);
@@ -777,6 +785,7 @@
     return { home:'7Teen Café', item:'Item', cart:'Your bag', pay:'Payment', confirm:'Order placed', rewards:'Rewards', subscribe:'Subscribe' }[state.screen];
   }
 
+  function newBadge(m){ return m.isNew ? '<span class="new-badge">NEW</span>' : ''; }
   function renderListCard(m){
     var key = cartKey(m.id, '100%', []);
     var entry = state.cart[key];
@@ -787,10 +796,12 @@
     var ctrl = qty > 0
       ? '<div class="qty-pill"><div class="btn" data-dec="' + m.id + '">–</div><div class="n">' + qty + '</div><div class="btn" data-inc="' + m.id + '">+</div></div>'
       : '<div class="add-btn" data-inc="' + m.id + '">+</div>';
+    if (m.soldOut) ctrl = '<div class="oos-pill">Out of Stock</div>';
+    var openAttr = m.soldOut ? '' : ' data-open="' + m.id + '"';
     return '' +
-      '<div class="item-card">' +
-        '<div class="item-thumb" data-open="' + m.id + '">' + thumb + '</div>' +
-        '<div class="item-info" data-open="' + m.id + '">' +
+      '<div class="item-card' + (m.soldOut ? ' sold-out' : '') + '">' +
+        '<div class="item-thumb"' + openAttr + '>' + thumb + newBadge(m) + '</div>' +
+        '<div class="item-info"' + openAttr + '>' +
           '<div class="nm">' + esc(m.name) + '</div>' +
           '<div class="ds">' + esc(m.desc) + '</div>' +
           '<div class="pr">$' + money(m.price) + '</div>' +
@@ -809,10 +820,12 @@
     var ctrl = qty > 0
       ? '<div class="qty-pill"><div class="btn" data-dec="' + m.id + '">–</div><div class="n">' + qty + '</div><div class="btn" data-inc="' + m.id + '">+</div></div>'
       : '<div class="add-btn" data-inc="' + m.id + '">+</div>';
+    if (m.soldOut) ctrl = '<div class="oos-pill">Out of Stock</div>';
+    var openAttr = m.soldOut ? '' : ' data-open="' + m.id + '"';
     return '' +
-      '<div class="grid-card">' +
-        '<div class="grid-thumb" data-open="' + m.id + '">' + thumb + '</div>' +
-        '<div class="grid-info" data-open="' + m.id + '">' +
+      '<div class="grid-card' + (m.soldOut ? ' sold-out' : '') + '">' +
+        '<div class="grid-thumb"' + openAttr + '>' + thumb + newBadge(m) + '</div>' +
+        '<div class="grid-info"' + openAttr + '>' +
           '<div class="nm">' + esc(m.name) + '</div>' +
           '<div class="pr">$' + money(m.price) + '</div>' +
         '</div>' +
