@@ -18,6 +18,7 @@
 import getClient from './_redis.js';
 import { formatGroupMessage, formatReceiptMessage, groupKeyboard, todayInPhnomPenh, nowTimePhnomPenh, computeSubDates, formatCalendarDate, formatCalendarDateShort } from './_format.js';
 import { pushStatusToSheet } from './_sheets.js';
+import { getSoldOut, setSoldOut, loadMenuItems, resolveMenuItem } from './_menu.js';
 
 const MONTHS = {
     JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
@@ -561,6 +562,53 @@ async function handleMessage(message, BOT_TOKEN) {
       }
       const summary = `Reminder sent.\nKnown customers: ${result.knownUsers}\nActive subscribers (skipped): ${result.activeSubscribers}\nAlready ordered since 1PM (skipped): ${result.orderedSince1pm}\nReminded: ${result.reminded}`;
       await sendPlainMessage(BOT_TOKEN, message.chat.id, summary);
+      return;
+    }
+
+    if (/^\/(soldout|restock|stock)\b/i.test(skipCommandText) && message.from && message.chat) {
+      if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
+      let reply = null;
+      try {
+        const parts = skipCommandText.match(/^\/(soldout|restock|stock)(?:@\w+)?\s*(.*)$/i);
+        const cmd = parts[1].toLowerCase();
+        const arg = (parts[2] || '').trim();
+        const client = await getClient();
+        const menu = await loadMenuItems();
+        const nameOf = function (id) { const it = menu.find(function (x) { return x.id === id; }); return it ? it.name : id; };
+        let soldOut = await getSoldOut(client);
+        if (cmd === 'stock') {
+          reply = soldOut.length
+            ? 'Out of stock right now:\n' + soldOut.map(function (id) { return '- ' + nameOf(id); }).join('\n') + '\n\nUse /restock <drink> to bring one back.'
+            : 'Everything is in stock.';
+        } else if (!arg) {
+          reply = 'Usage: /' + cmd + ' <drink name>' + (cmd === 'restock' ? ' (or /restock all)' : '') + '\nExample: /' + cmd + ' coconut cafe';
+        } else if (cmd === 'restock' && arg.toLowerCase() === 'all') {
+          await setSoldOut(client, []);
+          reply = 'Everything is back in stock.';
+        } else {
+          const hits = resolveMenuItem(menu, arg);
+          if (hits.length === 0) {
+            reply = 'No drink matches "' + arg + '". Try the name as shown on the menu.';
+          } else if (hits.length > 1) {
+            reply = 'More than one drink matches "' + arg + '":\n' + hits.map(function (h) { return '- ' + h.name; }).join('\n') + '\nPlease be more specific.';
+          } else {
+            const item = hits[0];
+            if (cmd === 'soldout') {
+              if (soldOut.indexOf(item.id) === -1) soldOut.push(item.id);
+              await setSoldOut(client, soldOut);
+              reply = item.name + ' is now marked Out of Stock. Customers see it greyed out the next time they open the app.';
+            } else {
+              soldOut = soldOut.filter(function (id) { return id !== item.id; });
+              await setSoldOut(client, soldOut);
+              reply = item.name + ' is back in stock.';
+            }
+          }
+        }
+      } catch (err) {
+        console.error('/soldout /restock command failed', err);
+        reply = 'Something went wrong updating stock -- please try again.';
+      }
+      await sendPlainMessage(BOT_TOKEN, message.chat.id, reply);
       return;
     }
 
