@@ -11,6 +11,10 @@
           {
                   "path": "/api/order-reminder",
                                       "schedule": "0 13 * * *"
+          },
+          {
+                  "path": "/api/pos",
+                  "schedule": "0 15 * * *"
           }
     ]
 }
