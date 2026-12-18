@@ -49,7 +49,7 @@ nav button[aria-current=true]{background:var(--pan);color:var(--ink);box-shadow:
   <div class="brand"><h1 id="shopName">7Teen Café</h1><p id="addr"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg><span id="addrT"></span><span id="net" class="net"></span></p></div>
   <nav id="nav">
     <button data-v="sell" aria-current="true">Sell</button>
-    <button data-v="queue">Queue<span class="nb" id="qBadge" hidden></span></button>
+    <button data-v="queue" id="navQueue" hidden>Queue<span class="nb" id="qBadge" hidden></span></button>
     <button data-v="orders">Orders</button>
     <button data-v="products">Products</button>
     <button data-v="stock">Stock<span class="nb" id="stBadge" hidden></span></button>
@@ -203,7 +203,7 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums}
 <section id="orders" class="view"><div class="wrap">
   <h2>Orders</h2>
   <div class="row"><label style="flex:0 1 220px">Show<select id="ordRange"><option value="today">Today</option><option value="all">All time</option></select></label></div>
-  <div class="card"><table class="stack"><thead><tr><th>Receipt</th><th>Time</th><th>Order</th><th>Items</th><th>Status</th><th class="n">Total</th><th></th></tr></thead><tbody id="ordBody"></tbody></table>
+  <div class="card"><table class="stack"><thead><tr><th>Receipt</th><th>Date &amp; time</th><th>Order</th><th>Items</th><th>Status</th><th class="n">Total</th><th></th></tr></thead><tbody id="ordBody"></tbody></table>
   <p id="ordEmpty" class="empty"></p></div>
 </div></section>
 
@@ -216,6 +216,7 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums}
     <label>Store name<input id="sName"></label>
     <label>Riel per $1<input id="sRate" type="number" min="1" step="1"></label>
     <label>VAT %<input id="sTax" type="number" min="0" step="0.1"></label>
+    <label style="flex:1 1 100%;display:flex;flex-direction:row;align-items:center;gap:10px;font-size:15px;color:var(--ink)"><input type="checkbox" id="sQueue" style="width:22px;min-height:22px;height:22px"><span><b>Use Queue</b> — order screen for baristas (New → Making → Ready), customer screen and Mini App orders. Applies to every device.</span></label>
     <label style="flex-basis:280px">Address<input id="sAddr"></label>
     <label>Phone<input id="sPhone" inputmode="tel"></label>
     <label>Receipt footer<input id="sFoot"></label>
@@ -618,7 +619,7 @@ async function ping(){if(pinging||!token||document.hidden)return;pinging=true;
   catch(e){}finally{pinging=false}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});
 function onlineUpdate(list){const fresh=list.filter(o=>!seenOnline.has(o.code));online=list;saveLocal('pos.online',online);
-  if(fresh.length&&seenOnline.size){beep();toast('New Mini App order '+fresh.map(o=>o.code).join(', '))}
+  if(fresh.length&&seenOnline.size&&queueOn()){beep();toast('New Mini App order '+fresh.map(o=>o.code).join(', '))}
   fresh.forEach(o=>seenOnline.add(o.code));saveLocal('pos.seenOnline',[...seenOnline].slice(-300));
   renderQueueBadge();if(curView()==='queue')renderQueue()}
 function beep(){try{const a=new(window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g);g.connect(a.destination);o.start();o.frequency.setValueAtTime(1320,a.currentTime+.15);o.stop(a.currentTime+.35)}catch(e){}}
@@ -672,7 +673,9 @@ const totals=()=>{const sub=cart.reduce((s,l)=>s+l.price*l.qty,0);const d=Math.m
 const tick=()=>{const d=new Date(),h=d.getHours();$('#cTime').innerHTML=((h%12)||12)+':'+String(d.getMinutes()).padStart(2,'0')+'<small>'+(h<12?'AM':'PM')+'</small>';$('#cDate').textContent=d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'})};
 tick();setInterval(tick,5000);
 new ResizeObserver(()=>document.documentElement.style.setProperty('--hh',document.querySelector('header').offsetHeight+'px')).observe(document.querySelector('header'));
-function renderHeader(){$('#shopName').textContent=cfg.name;$('#addrT').textContent=cfg.addr||'';$('#addr').hidden=!cfg.addr;tick()}
+const queueOn=()=>!!cfg.queue;
+const fmtDT=ts=>new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
+function renderHeader(){$('#navQueue').hidden=!queueOn();if(!queueOn()&&curView()==='queue')show('sell');$('#shopName').textContent=cfg.name;$('#addrT').textContent=cfg.addr||'';$('#addr').hidden=!cfg.addr;tick()}
 
 /* ---------- sell ---------- */
 let held=load('pos.held',[]), dens=load('pos.dens','lg'), otype='Take away', table='', lastAdd=null, newLine=-1, noteIdx=-1, undoFn=null, toastTimer;
@@ -872,7 +875,7 @@ addEventListener('keydown',e=>{if(!$('#coDlg').open||method!=='Cash'||e.target.t
 $('#payBtn').addEventListener('click',async()=>{
   if($('#payBtn').dataset.busy)return;
   const t=totals(), d=new Date(), day=ymd(d), uid='U'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-  const o={uid,id:'SL-'+day+'-L'+uid.slice(-4).toUpperCase(),channel:'counter',q:'new',day,ts:Date.now(),cust:cust||'General Customer',otype,table:otype==='Dine in'?table:'',items:cart.map(l=>({...l})),sub:t.sub,discAmt:t.d,discLabel:disc.t==='%'?disc.v+'%':usd(disc.v),tax:t.tax,taxPct:cfg.tax,total:t.total,rate:cfg.rate,method,status:'paid'};
+  const o={uid,id:'SL-'+day+'-L'+uid.slice(-4).toUpperCase(),channel:'counter',q:queueOn()?'new':'done',day,ts:Date.now(),cust:cust||'General Customer',otype,table:otype==='Dine in'?table:'',items:cart.map(l=>({...l})),sub:t.sub,discAmt:t.d,discLabel:disc.t==='%'?disc.v+'%':usd(disc.v),tax:t.tax,taxPct:cfg.tax,total:t.total,rate:cfg.rate,method,status:'paid'};
   if(method==='Cash'){o.rUsd=parseFloat(rUsd)||0;o.rKhr=parseFloat(rKhr)||0;o.change=Math.max(0,r2(recvUsd()-t.total))}
   for(const l of o.items)l.cost=Math.round(lineCost(l)*10000)/10000;
   o.use=stockUse(o);inSale=true;const low=applySale(o,-1);inSale=false;const sb=takeStockBuf();
@@ -922,7 +925,7 @@ $('#rcVoid').addEventListener('click',e=>{const b=e.target;if(b.dataset.sure!=='
 function renderOrders(){if($('#ordRange').value==='all'&&loadedFrom&&loadedFrom>'20250101'&&!renderOrders.busy){renderOrders.busy=1;ensureFrom('20250101').then(c=>{renderOrders.busy=0;if(c)renderOrders()})}
   const all=$('#ordRange').value==='all', td=ymd(new Date());
   const list=orders.filter(o=>all||ymd(new Date(o.ts))===td).slice().reverse();
-  $('#ordBody').innerHTML=list.map((o,i)=>`<tr><td><b>${esc(o.id||'#'+o.no)}</b></td><td>${new Date(o.ts).toLocaleString('en-GB',all?{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'})}</td><td>${o.table?esc('Table '+o.table)+'<br>':''}${esc(o.cust||'General Customer')}</td><td>${esc(o.items.map(l=>l.qty+'× '+l.name).join(', '))}</td><td><span class="tag ${o.status==='void'?'void':''}">${o.status==='void'?'Voided':esc(o.method)}</span></td><td class="n">${usd(o.total)}</td><td><button class="lnk" data-k="${orders.indexOf(o)}">View</button></td></tr>`).join('');
+  $('#ordBody').innerHTML=list.map((o,i)=>`<tr><td><b>${esc(o.id||'#'+o.no)}</b></td><td>${fmtDT(o.ts)}</td><td>${o.table?esc('Table '+o.table)+'<br>':''}${esc(o.cust||'General Customer')}</td><td>${esc(o.items.map(l=>l.qty+'× '+l.name).join(', '))}</td><td><span class="tag ${o.status==='void'?'void':''}">${o.status==='void'?'Voided':esc(o.method)}</span></td><td class="n">${usd(o.total)}</td><td><button class="lnk" data-k="${orders.indexOf(o)}">View</button></td></tr>`).join('');
   $('#ordEmpty').textContent=list.length?'':'No sales yet. Completed sales appear here.';
 }
 $('#ordRange').addEventListener('change',renderOrders);
@@ -937,8 +940,8 @@ const syncNote=()=>{if(!$('#syncNote').dataset.r)$('#syncNote').textContent=(MIN
 $('#syncBtn').addEventListener('click',async()=>{const lm=await liveMenu();if(lm){MINI=lm;MINI_SYNCED='live'}const r=syncMenu(products);products=r.list;$('#syncNote').dataset.r=1;renderCart();renderProducts();
   $('#syncNote').textContent=r.added||r.changed?'Synced: '+r.added+' added, '+r.changed+' updated.'+(r.gone?' '+r.gone+' not in the Mini App any more (kept).':''):'Already matches the Mini App menu.'+(r.gone?' '+r.gone+' not in the Mini App any more (kept).':'')});
 $('#pBody').addEventListener('click',e=>{const b=e.target.closest('button[data-e]');if(b)openProduct(products.find(p=>p.id===b.dataset.e))});
-function fillSettings(){$('#sName').value=cfg.name;$('#sRate').value=cfg.rate;$('#sTax').value=cfg.tax;$('#sFoot').value=cfg.foot;$('#sAddr').value=cfg.addr||'';$('#sPhone').value=cfg.phone||''}
-$('#sForm').addEventListener('submit',e=>{e.preventDefault();cfg={name:$('#sName').value.trim()||'7Teen Café',rate:Math.max(1,parseInt($('#sRate').value)||4100),tax:Math.max(0,parseFloat($('#sTax').value)||0),foot:$('#sFoot').value.trim(),addr:$('#sAddr').value.trim(),phone:$('#sPhone').value.trim()};save('pos.cfg',cfg);renderHeader();renderCart();const b=e.submitter;if(b){b.textContent='Saved';setTimeout(()=>b.textContent='Save settings',1200)}});
+function fillSettings(){$('#sName').value=cfg.name;$('#sRate').value=cfg.rate;$('#sTax').value=cfg.tax;$('#sFoot').value=cfg.foot;$('#sAddr').value=cfg.addr||'';$('#sPhone').value=cfg.phone||'';$('#sQueue').checked=!!cfg.queue}
+$('#sForm').addEventListener('submit',e=>{e.preventDefault();cfg={name:$('#sName').value.trim()||'7Teen Café',rate:Math.max(1,parseInt($('#sRate').value)||4100),tax:Math.max(0,parseFloat($('#sTax').value)||0),foot:$('#sFoot').value.trim(),addr:$('#sAddr').value.trim(),phone:$('#sPhone').value.trim(),queue:$('#sQueue').checked};save('pos.cfg',cfg);renderHeader();renderCart();const b=e.submitter;if(b){b.textContent='Saved';setTimeout(()=>b.textContent='Save settings',1200)}});
 
 /* ---------- report ---------- */
 function bars(el,rows,fmt,cls){const max=Math.max(1e-9,...rows.map(r=>r[1]));el.innerHTML=rows.length?rows.map(r=>`<div class="bar ${cls||''}"><span>${esc(r[0])}</span><i style="width:${Math.max(2,r[1]/max*100)}%"></i><b class="num">${fmt(r)}</b></div>`).join(''):'<p style="color:var(--mut);margin:0">No sales in this period.</p>'}
@@ -1043,7 +1046,7 @@ async function exportPdf(){
   sec('Best sellers',['Item','Category','Qty','Sales','Profit'],S.top.slice(0,20).map(([n,v])=>[n,v.cat,v.qty,usd(v.sales),usd(v.sales-v.cost)]),{2:R,3:R,4:R});
   if(repKind!=='day')sec('By day',['Date','Sales','Items','Amount','Profit'],Object.keys(S.days).sort().map(k=>[pd(k).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'}),S.days[k][0],S.days[k][1],usd(S.days[k][2]),usd(S.days[k][3])]),{1:R,2:R,3:R,4:R});
   else sec('By hour',['Hour','Amount'],Object.keys(S.hr).sort((a,b)=>a-b).map(h=>[(h+'').padStart(2,'0')+':00',usd(S.hr[h])]),{1:R});
-  sec('Sales',['Receipt','Time','Customer','Items','Total','Payment'],S.inP.map(o=>[o.id||'#'+o.no,new Date(o.ts).toLocaleString('en-GB',repKind==='day'?{hour:'2-digit',minute:'2-digit'}:{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),(o.table?'Table '+o.table+' ':'')+(o.cust||''),o.items.map(l=>l.qty+'x '+l.name).join(', '),usd(o.total),o.status==='void'?'VOIDED':o.method]),{4:R});
+  sec('Sales',['Receipt','Date & time','Customer','Items','Total','Payment'],S.inP.map(o=>[o.id||'#'+o.no,fmtDT(o.ts),(o.table?'Table '+o.table+' ':'')+(o.cust||''),o.items.map(l=>l.qty+'x '+l.name).join(', '),usd(o.total),o.status==='void'?'VOIDED':o.method]),{4:R});
   const pages=doc.getNumberOfPages();for(let i=1;i<=pages;i++){doc.setPage(i);doc.setFontSize(8);doc.setTextColor(130);doc.text('Page '+i+' of '+pages,196,290,{align:'right'})}
   await saveFile('7Teen Cafe Report '+S.P.file+'.pdf',doc.output('arraybuffer'),b,L);
 }
@@ -1209,7 +1212,7 @@ setInterval(()=>{if(curView()==='queue')renderQueue()},30000);
 
 /* ---------- nav ---------- */
 const views=['sell','queue','orders','products','stock','report'];
-function show(v){if(!views.includes(v))v='sell';scrollTo(0,0);for(const x of views)$('#'+x).classList.toggle('on',x===v);for(const b of $('#nav').children)b.setAttribute('aria-current',b.dataset.v===v);
+function show(v){if(!views.includes(v)||(v==='queue'&&!queueOn()))v='sell';scrollTo(0,0);for(const x of views)$('#'+x).classList.toggle('on',x===v);for(const b of $('#nav').children)b.setAttribute('aria-current',b.dataset.v===v);
   if(v==='orders')renderOrders();if(v==='report')renderReport();if(v==='products'){renderProducts();fillSettings()}if(v==='stock')renderStock();if(v==='queue')renderQueue()}
 $('#nav').addEventListener('click',e=>{const b=e.target.closest('button[data-v]');if(!b)return;if(b.dataset.v==='sell'){try{history.replaceState(null,'',location.pathname+location.search)}catch(_){location.hash=''}}else location.hash=b.dataset.v;show(b.dataset.v)});
 addEventListener('hashchange',()=>show(location.hash.slice(1)));
