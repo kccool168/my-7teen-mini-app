@@ -85,9 +85,30 @@ async function onlineOrders(c) {
     m.set('pos:online:lastseq', String(last + codes.length));
     await m.exec();
   }
-  const today = ppDay();
-  const [a, b] = await Promise.all([c.sMembers('pos:online:' + today), c.sMembers('pos:online:' + addDays(today, -1))]);
-  const codes = [...new Set([...b, ...a])];
+  const today = ppDay(), yday = addDays(today, -1);
+  const [a, b] = await Promise.all([c.sMembers('pos:online:' + today), c.sMembers('pos:online:' + yday)]);
+  const known = new Set([...b, ...a]);
+  // The Mini App takes its order number first and saves the order a few
+  // seconds later (after the Telegram message), so a number can look empty
+  // on the first pass. Re-check the most recent numbers every time.
+  const recent = [];
+  for (let n = Math.max(1000, seq - 19); n <= seq; n++) if (!known.has('7T-' + n)) recent.push('7T-' + n);
+  if (recent.length) {
+    const raws = await c.mGet(recent.map((k) => 'order:' + k));
+    const m = c.multi();
+    let any = false;
+    raws.forEach((raw, i) => {
+      const o = parse(raw, null);
+      if (!o || o.orderType === 'subscription') return;
+      const d = ppDayOf(o.timestamp || Date.now());
+      m.sAdd('pos:online:' + d, recent[i]);
+      m.expire('pos:online:' + d, 60 * 60 * 24 * 14);
+      if (d === today || d === yday) known.add(recent[i]);
+      any = true;
+    });
+    if (any) await m.exec();
+  }
+  const codes = [...known];
   if (!codes.length) return [];
   const [raws, states] = await Promise.all([c.mGet(codes.map((k) => 'order:' + k)), c.hmGet('pos:onlineq', codes)]);
   const out = [];
