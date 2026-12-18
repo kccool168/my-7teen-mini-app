@@ -46,7 +46,7 @@ export default async function handler(req, res) {
         // test) without lifting the pause for everyone, add their Telegram
         // @username (no @, lowercase) to TARGETED_USERNAMES below -- the
         // pause is bypassed just for those customers.
-        const TARGETED_USERNAMES = ['lach_vichet'];
+        const TARGETED_USERNAMES = [];
         if (REMINDERS_PAUSED && TARGETED_USERNAMES.length === 0) {
                   console.log(`Order reminder paused (indefinite) for ${todayInPhnomPenh()} -- skipping run.`);
                   return res.status(200).json({ ok: true, paused: true, date: todayInPhnomPenh() });
