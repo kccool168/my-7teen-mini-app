@@ -110,11 +110,12 @@ async function onlineOrders(c) {
   }
   const codes = [...known];
   if (!codes.length) return [];
+  const resetAt = parseInt((await c.get('pos:resetAt')) || '0', 10) || 0;
   const [raws, states] = await Promise.all([c.mGet(codes.map((k) => 'order:' + k)), c.hmGet('pos:onlineq', codes)]);
   const out = [];
   raws.forEach((raw, i) => {
     const o = parse(raw, null);
-    if (!o) return;
+    if (!o || (new Date(o.timestamp).getTime() || 0) < resetAt) return;
     const st = parse(states[i], {});
     const cu = o.customer || {};
     out.push({
@@ -236,7 +237,8 @@ export default async function handler(req, res) {
         readStock(c), getSoldOut(c), c.get('pos:ver'), ordersForDays(c, from, today),
         c.lRange('pos:slog', 0, 299), c.get('pos:summary:last'),
       ]);
-      const out = { ok: true, ver: parseInt(ver || '0', 10), today, from, stock, soldOut, orders, slog: slog.map((x) => parse(x, null)).filter(Boolean).reverse(), lastSummary: parse(sum, null) };
+      const resetAt = parseInt((await c.get('pos:resetAt')) || '0', 10) || 0;
+      const out = { ok: true, ver: parseInt(ver || '0', 10), today, from, stock, soldOut, orders, slog: slog.map((x) => parse(x, null)).filter(Boolean).reverse(), lastSummary: parse(sum, null), resetAt };
       SYNC_KEYS.filter((k) => k !== 'stockmeta').forEach((k, i) => { out[k] = parse(vals[i], null); });
       return res.status(200).json(out);
     }
@@ -338,6 +340,29 @@ export default async function handler(req, res) {
       const next = sold ? list.concat(id) : list.filter((x) => x !== id);
       await setSoldOut(c, next);
       return res.status(200).json({ ok: true, soldOut: await getSoldOut(c) });
+    }
+
+    // Wipe test data: all POS sales, order numbers, queue states and summaries.
+    // Keeps settings, menu, recipes and the stock item list. With stock:true it
+    // also sets every stock level and cost to 0 and clears the stock history.
+    if (op === 'reset') {
+      if (body.confirm !== 'DELETE') return res.status(400).json({ ok: false, error: 'Type DELETE to confirm' });
+      const keys = [];
+      for (const pat of ['pos:orders:*', 'pos:qseq:*']) for await (const k of c.scanIterator({ MATCH: pat, COUNT: 500 })) keys.push(...(Array.isArray(k) ? k : [k]));
+      const m = c.multi();
+      keys.forEach((k) => m.del(k));
+      ['pos:onlineq', 'pos:summary:last'].forEach((k) => m.del(k));
+      m.set('pos:held', '[]');
+      m.set('pos:resetAt', String(Date.now()));
+      if (body.stock) {
+        m.del('pos:slog');
+        m.del('pos:stockqty');
+        const items = parse(await c.get('pos:stockmeta'), []);
+        m.set('pos:stockmeta', JSON.stringify(items.map((x) => Object.assign({}, x, { cost: 0, tracked: false }))));
+      }
+      await m.exec();
+      console.log('POS reset by', parse(sess, {}).device, 'orders days:', keys.length, 'stock:', !!body.stock);
+      return res.status(200).json({ ok: true, removed: keys.length, ver: await bumpVer(c) });
     }
 
     if (op === 'summary') {

@@ -243,6 +243,13 @@ td.n,th.n{text-align:end;font-variant-numeric:tabular-nums}
     <button class="pri">Save settings</button>
   </form>
   <p><button class="sec" id="logout" style="min-height:48px">Log out this device</button></p>
+  <div class="card" style="padding:16px;margin-top:28px;border-color:color-mix(in srgb,var(--rd) 40%,var(--ln))">
+    <h3 style="font-size:20px;margin:0 0 6px">Clear test data</h3>
+    <p style="margin:0 0 12px;color:var(--mut);max-width:70ch">Deletes every POS sale, order number, held order and daily summary on all devices, so you can start fresh. Mini App orders placed before now are ignored. Your menu, prices, photos, settings, stock item list and recipes are kept. This can't be undone.</p>
+    <label style="display:flex;gap:10px;align-items:center;font-size:15px;margin-bottom:12px"><input type="checkbox" id="rsStock" checked style="width:22px;min-height:22px;height:22px">Also set all stock levels and costs to 0 and clear stock history</label>
+    <div class="row" style="margin:0"><label style="flex:0 1 220px">Type DELETE to confirm<input id="rsConfirm" autocomplete="off" autocapitalize="characters"></label><button class="pri" id="rsGo" style="background:var(--rd)" disabled>Clear test data</button></div>
+    <p id="rsMsg" style="margin:8px 0 0;font-weight:600"></p>
+  </div>
 </div></section>
 
 <style>
@@ -607,7 +614,8 @@ function applyServer(j){
   if(Array.isArray(j.held))held=j.held;else dirty.held=1;
   applySoldOut(j.soldOut);
   const pend=new Set(outbox.filter(x=>x.op==='sale').map(x=>x.order.uid));
-  orders=orders.filter(o=>o.day<j.from||pend.has(o.uid)).concat(j.orders.filter(o=>!pend.has(o.uid)));orders.sort((a,b)=>a.ts-b.ts);
+  if(j.resetAt){outbox=outbox.filter(x=>!(x.op==='sale'&&x.order&&x.order.ts<j.resetAt));saveOutbox()}
+  orders=orders.filter(o=>(o.day<j.from||pend.has(o.uid))&&!(j.resetAt&&o.ts<j.resetAt)).concat(j.orders.filter(o=>!pend.has(o.uid)));orders.sort((a,b)=>a.ts-b.ts);
   if(!loadedFrom||j.from<loadedFrom)loadedFrom=j.from;
   slog=j.slog||slog;ver=j.ver;
   saveLocal('pos.cfg',cfg);saveLocal('pos.products',products);saveLocal('pos.recipes',recipes);saveLocal('pos.stock',stock);saveLocal('pos.held',held);saveLocal('pos.slog',slog);cacheOrders();
@@ -698,6 +706,14 @@ const tick=()=>{const d=new Date(),h=d.getHours();$('#cTime').innerHTML=((h%12)|
 tick();setInterval(tick,5000);
 new ResizeObserver(()=>document.documentElement.style.setProperty('--hh',document.querySelector('header').offsetHeight+'px')).observe(document.querySelector('header'));
 const queueOn=()=>!!cfg.queue;
+$('#rsConfirm').addEventListener('input',e=>{$('#rsGo').disabled=e.target.value.trim()!=='DELETE'});
+$('#rsGo').addEventListener('click',async()=>{const b=$('#rsGo'),withStock=$('#rsStock').checked;b.disabled=true;$('#rsMsg').textContent='Clearing…';
+  try{await api('reset',{confirm:'DELETE',stock:withStock});
+    orders=[];outbox=[];held=[];online=[];recording.clear();saveLocal('pos.orders',[]);saveLocal('pos.outbox',[]);saveLocal('pos.held',[]);saveLocal('pos.online',[]);saveLocal('pos.cart',[]);cart=[];
+    if(withStock){for(const x of stock){x.qty=0;x.cost=0;x.tracked=false}slog=[];saveLocal('pos.stock',stock);saveLocal('pos.slog',[])}
+    const j=await api('load',{from:add8(ymd(new Date()),-1)});loadedFrom=null;applyServer(j);
+    $('#rsConfirm').value='';$('#rsMsg').textContent='Done. All test sales are cleared'+(withStock?' and stock is reset to 0':'')+'. Order numbers start again at #1.';toast('Test data cleared')}
+  catch(e){$('#rsMsg').textContent=e.offline?'No internet connection. Try again.':'Could not clear: '+e.message;b.disabled=false}});
 $('#themeBtn').addEventListener('click',()=>{const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;saveLocal('pos.theme',t);$('#themeBtn').setAttribute('aria-label','Switch to '+(t==='dark'?'light':'dark')+' mode')});
 const fmtDT=ts=>new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
 function renderHeader(){$('#navQueue').hidden=!queueOn();if(!queueOn()&&curView()==='queue')show('sell');$('#shopName').textContent=cfg.name;$('#addrT').textContent=cfg.addr||'';$('#addr').hidden=!cfg.addr;tick()}
