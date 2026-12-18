@@ -272,7 +272,6 @@ export default async function handler(req, res) {
       if (o.channel === 'online') o.id = o.code; else if (!o.id || /^SL-\d{8}-L/.test(o.id)) o.id = 'SL-' + day + '-' + String(o.qno).padStart(4, '0');
       o.q = o.q || (o.channel === 'online' ? 'done' : 'new');
       await c.hSet('pos:orders:' + day, o.uid, JSON.stringify(o));
-      if (o.channel === 'online' && o.code) await c.hSet('pos:onlineq', o.code, JSON.stringify({ q: 'done', at: Date.now(), uid: o.uid }));
       const logs = (body.logs || []).map((x) => Object.assign({}, x, { ref: o.id }));
       const qty = await applyStock(c, negate(o.use || {}), logs);
       return res.status(200).json({ ok: true, order: o, qty, ver: await bumpVer(c) });

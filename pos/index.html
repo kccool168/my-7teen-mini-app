@@ -614,14 +614,17 @@ async function boot(){
 let pinging=false;
 async function ping(){if(pinging||!token||document.hidden)return;pinging=true;
   try{await flushOutbox();if(Object.keys(dirty).length)await pushDirty();
-    const j=await api('ping');onlineUpdate(j.online||[]);
-    if(j.ver!==ver&&!Object.keys(dirty).length){const k=await api('load',{from:add8(ymd(new Date()),-1)});applyServer(k)}}
+    const j=await api('ping');
+    if(j.ver!==ver&&!Object.keys(dirty).length){const k=await api('load',{from:add8(ymd(new Date()),-1)});applyServer(k)}
+    onlineUpdate(j.online||[])}
   catch(e){}finally{pinging=false}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)ping()});
 function onlineUpdate(list){const fresh=list.filter(o=>!seenOnline.has(o.code));online=list;saveLocal('pos.online',online);
   if(fresh.length&&seenOnline.size&&queueOn()){beep();toast('New Mini App order '+fresh.map(o=>o.code).join(', '))}
   fresh.forEach(o=>seenOnline.add(o.code));saveLocal('pos.seenOnline',[...seenOnline].slice(-300));
-  renderQueueBadge();if(curView()==='queue')renderQueue()}
+  for(const a of list)if(a.pay==='paid'&&!recording.has(a.code)&&!orders.some(o=>o.uid==='ON-'+a.code)){recording.add(a.code);onlineToSale(a).then(()=>{if(curView()==='orders')renderOrders();if(curView()==='report')renderReport()})}
+  renderQueueBadge();if(curView()==='queue')renderQueue();if(curView()==='orders')renderOrders()}
+const recording=new Set();
 function beep(){try{const a=new(window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g);g.connect(a.destination);o.start();o.frequency.setValueAtTime(1320,a.currentTime+.15);o.stop(a.currentTime+.35)}catch(e){}}
 async function ensureFrom(f8){if(loadedFrom&&f8>=loadedFrom)return false;try{const j=await api('orders',{from:f8,to:add8(loadedFrom||ymd(new Date()),-1)});const have=new Set(orders.map(o=>o.uid));orders=j.orders.filter(o=>!have.has(o.uid)).concat(orders);orders.sort((a,b)=>a.ts-b.ts);loadedFrom=f8;return true}catch(e){return false}}
 
@@ -925,8 +928,9 @@ $('#rcVoid').addEventListener('click',e=>{const b=e.target;if(b.dataset.sure!=='
 function renderOrders(){if($('#ordRange').value==='all'&&loadedFrom&&loadedFrom>'20250101'&&!renderOrders.busy){renderOrders.busy=1;ensureFrom('20250101').then(c=>{renderOrders.busy=0;if(c)renderOrders()})}
   const all=$('#ordRange').value==='all', td=ymd(new Date());
   const list=orders.filter(o=>all||ymd(new Date(o.ts))===td).slice().reverse();
-  $('#ordBody').innerHTML=list.map((o,i)=>`<tr><td><b>${esc(o.id||'#'+o.no)}</b></td><td>${fmtDT(o.ts)}</td><td>${o.table?esc('Table '+o.table)+'<br>':''}${esc(o.cust||'General Customer')}</td><td>${esc(o.items.map(l=>l.qty+'× '+l.name).join(', '))}</td><td><span class="tag ${o.status==='void'?'void':''}">${o.status==='void'?'Voided':esc(o.method)}</span></td><td class="n">${usd(o.total)}</td><td><button class="lnk" data-k="${orders.indexOf(o)}">View</button></td></tr>`).join('');
-  $('#ordEmpty').textContent=list.length?'':'No sales yet. Completed sales appear here.';
+  const waiting=online.filter(a=>!orders.some(o=>o.uid==='ON-'+a.code)&&a.pay!=='paid'&&(all||ymd(new Date(a.ts))===td)).slice().reverse();
+  $('#ordBody').innerHTML=waiting.map(a=>`<tr style="opacity:.75"><td><b>${esc(a.code)}</b></td><td>${fmtDT(a.ts)}</td><td>${esc(a.name)}</td><td>${esc(a.items.map(l=>l.qty+'× '+l.name).join(', '))}</td><td><span class="tag ${a.pay==='unpaid'?'void':''}">${a.pay==='unpaid'?'Mini App · Not paid':'Mini App · Payment pending'}</span></td><td class="n">${usd(a.total)}</td><td></td></tr>`).join('')+list.map((o,i)=>`<tr><td><b>${esc(o.id||'#'+o.no)}</b></td><td>${fmtDT(o.ts)}</td><td>${o.table?esc('Table '+o.table)+'<br>':''}${esc(o.cust||'General Customer')}</td><td>${esc(o.items.map(l=>l.qty+'× '+l.name).join(', '))}</td><td><span class="tag ${o.status==='void'?'void':''}">${o.status==='void'?'Voided':esc(o.channel==='online'?'Mini App · Paid (KHQR)':o.method)}</span></td><td class="n">${usd(o.total)}</td><td><button class="lnk" data-k="${orders.indexOf(o)}">View</button></td></tr>`).join('');
+  $('#ordEmpty').textContent=list.length||waiting.length?'':'No sales yet. Counter sales and Mini App orders appear here.';
 }
 $('#ordRange').addEventListener('change',renderOrders);
 $('#ordBody').addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(b)showReceipt(orders[b.dataset.k],false)});
@@ -1201,7 +1205,7 @@ async function onlineToSale(a){const slug=t=>String(t||'').toLowerCase().replace
   const items=a.items.map(it=>{const p=products.find(p=>p.id==='m-'+slug(it.name))||products.find(p=>p.name.toLowerCase()===String(it.name).toLowerCase())||{};
     const sh=(it.addons||[]).reduce((n,t)=>{const m=/^extra shot(?: x(\d+))?$/i.exec(t);return m?n+(+m[1]||1):n},0);
     const l={id:p.id||'x-'+slug(it.name),name:it.name,cat:p.cat||'',base:Math.round((it.unitPrice-SHOT*sh)*100)/100,price:it.unitPrice,shots:sh,sugar:it.sugar||'100%',ice:'Normal ice',qty:it.qty,note:''};l.cost=Math.round(lineCost(l)*10000)/10000;return l});
-  const o={uid:'ON-'+a.code,code:a.code,channel:'online',id:a.code,day:ymd(new Date()),ts:Date.now(),cust:a.name,otype:'Mini App'+(a.slot?' · '+(SLOT[a.slot]||a.slot):''),items,sub:a.total+a.discount,discAmt:a.discount,discLabel:a.discount?'Free cup':'',tax:0,taxPct:0,total:a.total,rate:cfg.rate,method:'KHQR (Mini App)',status:'paid',q:'done'};
+  const o={uid:'ON-'+a.code,code:a.code,channel:'online',id:a.code,day:ymd(new Date(a.ts||Date.now())),ts:a.ts||Date.now(),cust:a.name,otype:'Mini App'+(a.slot?' · '+(SLOT[a.slot]||a.slot):''),items,sub:a.total+a.discount,discAmt:a.discount,discLabel:a.discount?'Free cup':'',tax:0,taxPct:0,total:a.total,rate:cfg.rate,method:'KHQR (Mini App)',status:'paid',q:'done'};
   if(orders.some(y=>y.uid===o.uid))return;
   o.use=stockUse(o);inSale=true;const low=applySale(o,-1);inSale=false;const b=takeStockBuf();
   orders.push(o);cacheOrders();const j=await send('sale',{order:o,logs:b.logs});if(j&&j.qty)applyQty(j.qty);
