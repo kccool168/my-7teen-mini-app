@@ -150,8 +150,7 @@ function summarizeItems(items) {
 
 export function formatDailySummaryMessage(orders, dateStr, dueTodaySubs, todayStr) {
   const lines = [];
-  lines.push(`📋 <b>Daily Order Summary — ${esc(formatCalendarDate(dateStr))}</b>`);
-  lines.push(`🕐 1:30 PM – 5:59 AM next day (Cambodia Time)`);
+  lines.push(`📋 <b>Daily Order Summary — ${esc(formatCalendarDate(addDaysToDateStr(dateStr, 1)))}</b>`);
   lines.push('');
 
   if (!orders.length) {
@@ -191,7 +190,7 @@ export function formatDailySummaryMessage(orders, dateStr, dueTodaySubs, todaySt
       const itemsSummary = item ? summarizeItems([Object.assign({}, item, { qty: 1 })]) : '';
       const custObj = order.customer || {};
       const name = [custObj.firstName, custObj.lastName].filter(Boolean).join(' ') || 'Customer';
-      lines.push(`${i + 1}. <b>${esc(order.orderCode || '')}</b> — ${esc(name)} — ${itemsSummary}`);
+      lines.push(`${orders.length + i + 1}. <b>${esc(order.orderCode || '')}</b> — ${esc(name)} — ${itemsSummary}`);
     });
   }
 
