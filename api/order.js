@@ -33,7 +33,7 @@ const STAMPS_NEEDED = 6;
 const MIN_STAMP_PRICE = 1.25; // cups priced below this don't earn a stamp
 const MAX_REDEEM_PRICE = 1.75; // free-cup discount never exceeds this, regardless of earned cap
 const ORDER_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days
-const MAX_SUB_DAYS = 31; // any working days within the one-month window
+const MAX_SUB_DAYS = 24; // any working days within the one-month window
 // The café is always closed Sundays, so 0 is never a valid choice — the
 // customer picks any non-empty subset of the remaining six days.
 const VALID_SUB_DOWS = [1, 2, 3, 4, 5, 6];
