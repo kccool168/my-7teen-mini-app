@@ -27,12 +27,13 @@ import getClient from './_redis.js';
 import { formatGroupMessage, formatReceiptMessage, groupKeyboard, computeSubDates, clampSubStartDate, todayInPhnomPenh, nowTimePhnomPenh } from './_format.js';
 import { pushOrderToSheet, pushLoyaltyToSheet } from './_sheets.js';
 import { getSoldOut, slugify } from './_menu.js';
+import { isHoliday } from './_holidays.js';
 
 const STAMPS_NEEDED = 6;
 const MIN_STAMP_PRICE = 1.25; // cups priced below this don't earn a stamp
 const MAX_REDEEM_PRICE = 1.75; // free-cup discount never exceeds this, regardless of earned cap
 const ORDER_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days
-const MAX_SUB_DAYS = 6;
+const MAX_SUB_DAYS = 31; // any working days within the one-month window
 // The café is always closed Sundays, so 0 is never a valid choice — the
 // customer picks any non-empty subset of the remaining six days.
 const VALID_SUB_DOWS = [1, 2, 3, 4, 5, 6];
@@ -117,7 +118,7 @@ export default async function handler(req, res) {
           orderCode = `7T-${Date.now().toString().slice(-6)}`;
     }
 
-  if (isSubscription) { const item = order.items[0]; const unitPrice = Number(item && item.unitPrice) || 0; const today = todayInPhnomPenh(); const maxSubDate = addOneMonth(today); const rawSubDates = Array.isArray(order.subDates) ? order.subDates : []; const subDates = Array.from(new Set(rawSubDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))).filter((d) => { if (d < today || d > maxSubDate) return false; const dow = new Date(`${d}T00:00:00Z`).getUTCDay(); return dow !== 0; }).sort().slice(0, MAX_SUB_DAYS); if (subDates.length < 1) { return res.status(400).json({ ok: false, error: 'Subscription must include at least one valid day (Mon-Sat, within the next month)' }); } const subDays = subDates.length; const subStartDate = subDates[0];
+  if (isSubscription) { const item = order.items[0]; const unitPrice = Number(item && item.unitPrice) || 0; const today = todayInPhnomPenh(); const maxSubDate = addOneMonth(today); const rawSubDates = Array.isArray(order.subDates) ? order.subDates : []; const subDates = Array.from(new Set(rawSubDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))).filter((d) => { if (d < today || d > maxSubDate) return false; const dow = new Date(`${d}T00:00:00Z`).getUTCDay(); return dow !== 0 && !isHoliday(d); }).sort().slice(0, MAX_SUB_DAYS); if (subDates.length < 1) { return res.status(400).json({ ok: false, error: 'Subscription must include at least one valid day (Mon-Sat, not a public holiday, within the next month)' }); } const subDays = subDates.length; const subStartDate = subDates[0];
 
       let freeCupApplied = false;
         let priorLastCupPrice = null;
