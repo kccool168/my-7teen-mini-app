@@ -141,7 +141,7 @@ function pickupSlotLabel(order) {
 function summarizeItems(items) {
   return (Array.isArray(items) ? items : []).map((item) => {
     const details = [];
-    if (item.sugar) details.push(`${esc(item.sugar)} sugar`);
+    if (item.sugar) details.push(`<b>${esc(item.sugar)} sugar</b>`);
     if (item.addons && item.addons.length) details.push(item.addons.map(esc).join(', '));
     const detailStr = details.length ? ` (${details.join(', ')})` : '';
     return `${item.qty}x ${esc(item.name)}${detailStr}`;
@@ -230,7 +230,7 @@ export function orderToSheetRow(order) {
 export function itemLines(order) {
     return order.items.map((item) => {
           const details = [];
-          if (item.sugar) details.push(`${esc(item.sugar)} sugar`);
+          if (item.sugar) details.push(`<b>${esc(item.sugar)} sugar</b>`);
           if (item.addons && item.addons.length) details.push(item.addons.map(esc).join(', '));
           const detailStr = details.length ? ` (${details.join(', ')})` : '';
           return `• ${item.qty}× ${esc(item.name)}${detailStr} — $${money(item.unitPrice * item.qty)}`;
@@ -264,7 +264,7 @@ function subscriptionDrinkLine(order) {
     const item = order.items && order.items[0];
     if (!item) return '';
     const details = [];
-    if (item.sugar) details.push(`${esc(item.sugar)} sugar`);
+    if (item.sugar) details.push(`<b>${esc(item.sugar)} sugar</b>`);
     if (item.addons && item.addons.length) details.push(item.addons.map(esc).join(', '));
     const detailStr = details.length ? ` (${details.join(', ')})` : '';
     return `☕ ${esc(item.name)}${detailStr} — $${money(item.unitPrice)}/day`;
