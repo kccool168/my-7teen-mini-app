@@ -331,6 +331,7 @@
 .cal-day.hol{background:rgba(232,69,107,.12)!important;color:#E8456B!important;position:relative}
 .cal-day.hol::after{content:'';position:absolute;bottom:4px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:#E8456B}
 .hol-note{margin:8px 16px 0;padding:8px 12px;border-radius:12px;background:rgba(232,69,107,.08);color:#B8304F;font-size:12px;font-weight:700;line-height:1.4}
+.redeem-step{display:flex;align-items:center;gap:10px}.redeem-step .btn{width:32px;height:32px;border-radius:50%;border:1px solid rgba(255,255,255,.5);background:rgba(255,255,255,.35);font-size:18px;line-height:1;cursor:pointer;color:inherit}.redeem-step .btn:disabled{opacity:.35;cursor:default}.redeem-step .n{min-width:18px;text-align:center;font-weight:700}
 </style>
 </head>
 <body>
@@ -483,7 +484,7 @@
   var removedToastTimer = null; var state = {
     screen: 'home', cart: {}, lastRemoved: null, category: 'Coffee', selectedItemId: null, itemQty: 1,
     sugar: '100%', addons: {},
-    redeemFreeCup: false, stamps: 0, freeCups: 0, orderCode: null,
+    redeemFreeCup: false, redeemCount: 0, stamps: 0, freeCups: 0, orderCode: null,
     showReceiptNotice: false, rewardMsg: null,
     remark: '', lastCupPrice: null,
     paymentStatus: null,
@@ -512,11 +513,16 @@
   // selected — no extra day added). Mirrors the server-side logic in
   // api/order.js, which is the authoritative source once the order is
   // actually placed.
-  function subWillRedeemFreeCup(){ return state.freeCups > 0; }
+  function subFreeCount(){ return Math.max(0, Math.min(state.freeCups || 0, state.subDates.length)); }
+  function subWillRedeemFreeCup(){ return subFreeCount() > 0; }
+  function subFreeLabel(){ var n = subFreeCount(); return n > 1 ? 'last ' + n + ' days free' : 'last day free'; }
+  function cartCupCount(c){ var cart = c || state.cart, n = 0; Object.keys(cart).forEach(function(k){ n += (cart[k].qty || 0); }); return n; }
+  function redeemCountNow(){ var n = state.redeemCount || 0; return Math.max(0, Math.min(n, state.freeCups || 0, cartCupCount())); }
+  function changeRedeem(d){ setState(function(s){ var max = Math.min(s.freeCups || 0, cartCupCount(s.cart)); return { redeemCount: Math.max(0, Math.min(max, (s.redeemCount || 0) + d)) }; }); }
   function subFreeCupDiscount(unit){
     if (!subWillRedeemFreeCup()) return 0;
     var cap = (typeof state.lastCupPrice === 'number' && !isNaN(state.lastCupPrice)) ? state.lastCupPrice : unit;
-    return Math.min(unit, cap, 1.75);
+    return Math.round(Math.min(unit, cap, 1.75) * subFreeCount() * 100) / 100;
   }
 
   function computeTotal(){
@@ -527,20 +533,20 @@
       if (m) subtotal += unitPrice(m, entry.sugar, entry.addons) * entry.qty;
     });
     var discount = 0;
-    if (state.redeemFreeCup && state.freeCups > 0){
-      var prices = Object.keys(cart).map(function(k){
+    var nRed = redeemCountNow();
+    if (nRed > 0){
+      var plist = [];
+      Object.keys(cart).forEach(function(k){
         var entry = cart[k];
         var m = MENU.find(function(x){ return x.id === entry.id; });
-        return unitPrice(m, entry.sugar, entry.addons);
+        if (!m) return;
+        var up = unitPrice(m, entry.sugar, entry.addons);
+        for (var q = 0; q < entry.qty; q++) plist.push(up);
       });
-      if (prices.length){
-        var rawDiscount = Math.max.apply(null, prices);
-        // A redeemed free cup is capped to the price of the customer's last
-        // order (server-enforced too), so they can't earn stamps on cheap
-        // drinks and redeem a pricier one for free.
-        var cap = (typeof state.lastCupPrice === 'number' && !isNaN(state.lastCupPrice)) ? state.lastCupPrice : rawDiscount;
-        discount = Math.min(rawDiscount, cap);
-      }
+      plist.sort(function(a, b){ return b - a; });
+      var rcap = (typeof state.lastCupPrice === 'number' && !isNaN(state.lastCupPrice)) ? state.lastCupPrice : 1.75;
+      for (var ri = 0; ri < Math.min(nRed, plist.length); ri++) discount += Math.min(plist[ri], rcap, 1.75);
+      discount = Math.round(discount * 100) / 100;
     }
     return { subtotal: subtotal, discount: discount, total: Math.max(0, subtotal - discount) };
   }
@@ -637,7 +643,7 @@
       return { subAddons: addons };
     });
   }
-  function goSubscriptionPay(){ var m = MENU.find(function(x){ return x.id === state.subItemId; }) || MENU[0]; var unit = unitPrice(m, state.subSugar, state.subAddons); var dates = state.subDates.slice().sort(); var days = dates.length; if (!days) return; var willRedeem = subWillRedeemFreeCup(); var discount = subFreeCupDiscount(unit); var validUntil = dates[days - 1]; var subtotal = Math.round(unit * days * 100) / 100; setState({ pendingSubscription: { item: m, sugar: state.subSugar, addons: state.subAddons, unitPrice: unit, startDate: dates[0], dates: dates, days: days, willRedeemFreeCup: willRedeem, discount: discount, validUntil: validUntil, total: Math.max(0, Math.round((subtotal - discount) * 100) / 100), remark: state.subRemark, }, screen: 'pay', }); } var QR_ASSET = 'assets/khqr-v2.jpg';
+  function goSubscriptionPay(){ var m = MENU.find(function(x){ return x.id === state.subItemId; }) || MENU[0]; var unit = unitPrice(m, state.subSugar, state.subAddons); var dates = state.subDates.slice().sort(); var days = dates.length; if (!days) return; var willRedeem = subWillRedeemFreeCup(); var discount = subFreeCupDiscount(unit); var validUntil = dates[days - 1]; var subtotal = Math.round(unit * days * 100) / 100; setState({ pendingSubscription: { item: m, sugar: state.subSugar, addons: state.subAddons, unitPrice: unit, startDate: dates[0], dates: dates, days: days, willRedeemFreeCup: willRedeem, freeCount: subFreeCount(), discount: discount, validUntil: validUntil, total: Math.max(0, Math.round((subtotal - discount) * 100) / 100), remark: state.subRemark, }, screen: 'pay', }); } var QR_ASSET = 'assets/khqr-v2.jpg';
 
   function shareQR(){
     fetch(QR_ASSET).then(function(res){ return res.blob(); }).then(function(blob){
@@ -712,7 +718,7 @@
 
     var totals = computeTotal();
     var cart = state.cart;
-    var spentFreeCup = state.redeemFreeCup && state.freeCups > 0 ? 1 : 0;
+    var spentFreeCup = redeemCountNow();
     var remark = (state.remark || '').trim().slice(0, 50);
     var timestamp = new Date().toISOString();
 
@@ -727,7 +733,7 @@
         };
       }),
       subtotal: totals.subtotal, discount: totals.discount, total: totals.total,
-      redeemedFreeCup: !!spentFreeCup,
+      redeemedFreeCup: spentFreeCup > 0, redeemCount: spentFreeCup,
       remark: remark,
       pickupSlot: state.pickupSlot,
       customer: tgUser ? {
@@ -751,7 +757,7 @@
     setState({
       confirmPickupSlot: pickupSlotSnapshot, confirmStampsBefore: stampsBeforeOrder, confirmCupsEarned: cupsInOrder, lastOrderItems: cartSnapshot,
       screen: 'confirm', orderCode: null, cart: {},
-      redeemFreeCup: false, showReceiptNotice: false, remark: '',
+      redeemFreeCup: false, redeemCount: 0, showReceiptNotice: false, remark: '',
       paymentStatus: 'pending', orderTime: timestamp, confirmSubInfo: null,
       pickupSlot: null,
     });
@@ -1075,7 +1081,7 @@
       '</div>';
   }
 
-  function renderSubscribe(){ var m = MENU.find(function(x){ return x.id === state.subItemId; }) || MENU[0]; var isDrink = DRINK_CATEGORIES.indexOf(m.category) !== -1; var hero = m.photo ? '<img src="' + esc(m.photo) + '" alt="">' : '<span class="lbl ph-glyph">☕</span>'; var sugarHtml = isDrink ? ( '<div class="sec-label sugar-label">🍬 Choose your sugar level</div><div class="sugar-row">' + SUGAR_OPTS.map(function(sg){ return '<div class="sugar-chip' + (sg === state.subSugar ? ' active' : '') + '" data-sub-sugar="' + sg + '">' + sg + '</div>'; }).join('') + '</div>' ) : ''; var itemAddonOpts = (m.category === 'Matcha' || m.category === 'Tea & Refreshment') ? [] : ADDON_OPTS; var addonsHtml = itemAddonOpts.map(function(ad){ var qty = state.subAddons[ad.id] || 0; if (qty <= 0){ return '<div class="addon-chip" data-sub-addon-inc="' + ad.id + '"><span class="addon-plus">+</span> ' + esc(ad.label) + ' · $' + money(ad.price) + '</div>'; } return '<div class="addon-item">' + '<div class="lbl">' + esc(ad.label) + ' · +$' + money(ad.price) + '</div>' + '<div class="ctrl"><div class="btn" data-sub-addon-dec="' + ad.id + '">–</div><div class="n">' + qty + '</div><div class="btn' + (qty >= MAX_ADDON_QTY ? ' maxed' : '') + '" data-sub-addon-inc="' + ad.id + '">+</div></div>' + '</div>'; }).join(''); var unit = unitPrice(m, state.subSugar, state.subAddons); var dates = state.subDates.slice().sort(); var days = dates.length; var willRedeem = subWillRedeemFreeCup(); var discount = subFreeCupDiscount(unit); var subtotal = Math.round(unit * days * 100) / 100; var total = Math.max(0, Math.round((subtotal - discount) * 100) / 100); var w = subWindow(); var calMonth = state.subCalendarMonth || monthStrOf(w.min); var minMonth = monthStrOf(w.min); var maxMonth = monthStrOf(w.max); var monthLabel = (MONTH_NAMES[parseInt(calMonth.slice(5,7), 10) - 1] || '') + ' ' + calMonth.slice(0, 4); var firstDow = firstWeekdayOfMonth(calMonth); var totalDaysInMonth = daysInMonth(calMonth); var cellsHtml = ''; var i; for (i = 0; i < firstDow; i++){ cellsHtml += '<div class="cal-day empty"></div>'; } var d; for (d = 1; d <= totalDaysInMonth; d++){ var ds = dateStrOf(calMonth, d); var selectable = isSubSelectable(ds); var selected = dates.indexOf(ds) !== -1; var isSunday = (firstDow + d - 1) % 7 === 0; var atCap = days >= MAX_SUB_DAYS && !selected; var pick = selectable && !atCap; var cls = 'cal-day' + (pick ? ' pick' : ' off') + (selected ? ' selected' : '') + (isSunday ? ' sun' : '') + (SUB_HOLIDAYS[ds] ? ' hol' : '') + (atCap ? ' maxed' : ''); cellsHtml += '<div class="' + cls + '" data-sub-cal-day="' + (pick ? ds : '') + '"' + (SUB_HOLIDAYS[ds] ? ' title="' + esc(SUB_HOLIDAYS[ds]) + '"' : '') + '>' + d + '</div>'; } var prevDisabled = calMonth <= minMonth; var nextDisabled = calMonth >= maxMonth; var calHtml = '' + '<div class="sub-cal-card">' + '<div class="sub-cal-nav">' + '<div class="cal-nav-btn' + (prevDisabled ? ' disabled' : '') + '" id="subCalPrev">‹</div>' + '<div class="cal-nav-label">' + esc(monthLabel) + '</div>' + '<div class="cal-nav-btn' + (nextDisabled ? ' disabled' : '') + '" id="subCalNext">›</div>' + '</div>' + '<div class="sub-cal-dow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>' + '<div class="sub-cal-grid">' + cellsHtml + '</div>' + '</div>'; var holGroups = []; var hdd; for (hdd = 1; hdd <= totalDaysInMonth; hdd++){ var hnm = SUB_HOLIDAYS[dateStrOf(calMonth, hdd)]; if (!hnm) continue; var hlast = holGroups[holGroups.length - 1]; if (hlast && hlast.name === hnm && hlast.end === hdd - 1) hlast.end = hdd; else holGroups.push({ name: hnm, start: hdd, end: hdd }); } var holNoteHtml = holGroups.length ? '<div class="hol-note">🇰🇭 Public holidays (not counted): ' + esc(holGroups.map(function(g){ return (g.start === g.end ? g.start : g.start + '–' + g.end) + ' ' + g.name; }).join(' · ')) + '</div>' : ''; var presetsHtml = '' + '<div class="sub-cal-presets">' + '<div class="cal-preset-chip" data-sub-preset="6">Next 6 days</div>' + '<div class="cal-preset-chip" data-sub-preset="12">Next 2 weeks</div>' + '<div class="cal-preset-chip" data-sub-preset="month">Whole month</div>' + '<div class="cal-preset-chip" data-sub-preset="week">Rest of this week</div>' + '<div class="cal-preset-chip" data-sub-preset="clear">Clear</div>' + '</div>'; var chipsHtml = days ? ( '<div class="sub-date-chips">' + dates.map(function(ds){ return '<div class="sub-date-chip" data-sub-date-remove="' + ds + '">' + esc(formatCalendarDate(ds)) + ' ✕</div>'; }).join('') + '</div>' ) : '<div class="sub-cal-empty">Tap any dates to build your subscription. Tap again to remove a day.</div>'; var bonusRow = (days && willRedeem) ? '<div class="row"><span>🎁 Free cup reward (last day free)</span><span>−$' + money(discount) + '</span></div>' : ''; var summaryHtml = days ? ( '<div class="sub-summary">' + '<div class="row"><span>Days selected</span><span>' + days + (days === 1 ? ' day' : ' days') + '</span></div>' + bonusRow + '<div class="row total"><span>Total</span><span>$' + money(total) + '</span></div>' + '</div>' ) : ''; var remarkHtml = '' + '<div class="remark-box">' + '<div class="remark-label"><span>Order remark</span><span class="count" id="subRemarkCount">' + state.subRemark.length + '/50</span></div>' + '<textarea id="subRemarkInput" maxlength="50" placeholder="Any note for us? (optional)">' + esc(state.subRemark) + '</textarea>' + '</div>'; return '' + '<div class="item-hero">' + hero + '</div>' + '<div class="detail-body">' + '<div class="nm">Subscribe · ' + esc(m.name) + '</div>' + '<div class="pr">$' + money(unit) + '/day</div>' + sugarHtml + '<div class="sec-label">Add-ons</div><div class="addon-row">' + addonsHtml + '</div>' + '<div class="sec-label">Pick your days</div>' + calHtml + holNoteHtml + presetsHtml + chipsHtml + '<div class="date-hint">Choose any days within the next month · Sundays and Cambodian public holidays are closed and not counted</div>' + summaryHtml + remarkHtml + '</div>'; } function renderCart(){
+  function renderSubscribe(){ var m = MENU.find(function(x){ return x.id === state.subItemId; }) || MENU[0]; var isDrink = DRINK_CATEGORIES.indexOf(m.category) !== -1; var hero = m.photo ? '<img src="' + esc(m.photo) + '" alt="">' : '<span class="lbl ph-glyph">☕</span>'; var sugarHtml = isDrink ? ( '<div class="sec-label sugar-label">🍬 Choose your sugar level</div><div class="sugar-row">' + SUGAR_OPTS.map(function(sg){ return '<div class="sugar-chip' + (sg === state.subSugar ? ' active' : '') + '" data-sub-sugar="' + sg + '">' + sg + '</div>'; }).join('') + '</div>' ) : ''; var itemAddonOpts = (m.category === 'Matcha' || m.category === 'Tea & Refreshment') ? [] : ADDON_OPTS; var addonsHtml = itemAddonOpts.map(function(ad){ var qty = state.subAddons[ad.id] || 0; if (qty <= 0){ return '<div class="addon-chip" data-sub-addon-inc="' + ad.id + '"><span class="addon-plus">+</span> ' + esc(ad.label) + ' · $' + money(ad.price) + '</div>'; } return '<div class="addon-item">' + '<div class="lbl">' + esc(ad.label) + ' · +$' + money(ad.price) + '</div>' + '<div class="ctrl"><div class="btn" data-sub-addon-dec="' + ad.id + '">–</div><div class="n">' + qty + '</div><div class="btn' + (qty >= MAX_ADDON_QTY ? ' maxed' : '') + '" data-sub-addon-inc="' + ad.id + '">+</div></div>' + '</div>'; }).join(''); var unit = unitPrice(m, state.subSugar, state.subAddons); var dates = state.subDates.slice().sort(); var days = dates.length; var willRedeem = subWillRedeemFreeCup(); var discount = subFreeCupDiscount(unit); var subtotal = Math.round(unit * days * 100) / 100; var total = Math.max(0, Math.round((subtotal - discount) * 100) / 100); var w = subWindow(); var calMonth = state.subCalendarMonth || monthStrOf(w.min); var minMonth = monthStrOf(w.min); var maxMonth = monthStrOf(w.max); var monthLabel = (MONTH_NAMES[parseInt(calMonth.slice(5,7), 10) - 1] || '') + ' ' + calMonth.slice(0, 4); var firstDow = firstWeekdayOfMonth(calMonth); var totalDaysInMonth = daysInMonth(calMonth); var cellsHtml = ''; var i; for (i = 0; i < firstDow; i++){ cellsHtml += '<div class="cal-day empty"></div>'; } var d; for (d = 1; d <= totalDaysInMonth; d++){ var ds = dateStrOf(calMonth, d); var selectable = isSubSelectable(ds); var selected = dates.indexOf(ds) !== -1; var isSunday = (firstDow + d - 1) % 7 === 0; var atCap = days >= MAX_SUB_DAYS && !selected; var pick = selectable && !atCap; var cls = 'cal-day' + (pick ? ' pick' : ' off') + (selected ? ' selected' : '') + (isSunday ? ' sun' : '') + (SUB_HOLIDAYS[ds] ? ' hol' : '') + (atCap ? ' maxed' : ''); cellsHtml += '<div class="' + cls + '" data-sub-cal-day="' + (pick ? ds : '') + '"' + (SUB_HOLIDAYS[ds] ? ' title="' + esc(SUB_HOLIDAYS[ds]) + '"' : '') + '>' + d + '</div>'; } var prevDisabled = calMonth <= minMonth; var nextDisabled = calMonth >= maxMonth; var calHtml = '' + '<div class="sub-cal-card">' + '<div class="sub-cal-nav">' + '<div class="cal-nav-btn' + (prevDisabled ? ' disabled' : '') + '" id="subCalPrev">‹</div>' + '<div class="cal-nav-label">' + esc(monthLabel) + '</div>' + '<div class="cal-nav-btn' + (nextDisabled ? ' disabled' : '') + '" id="subCalNext">›</div>' + '</div>' + '<div class="sub-cal-dow"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div>' + '<div class="sub-cal-grid">' + cellsHtml + '</div>' + '</div>'; var holGroups = []; var hdd; for (hdd = 1; hdd <= totalDaysInMonth; hdd++){ var hnm = SUB_HOLIDAYS[dateStrOf(calMonth, hdd)]; if (!hnm) continue; var hlast = holGroups[holGroups.length - 1]; if (hlast && hlast.name === hnm && hlast.end === hdd - 1) hlast.end = hdd; else holGroups.push({ name: hnm, start: hdd, end: hdd }); } var holNoteHtml = holGroups.length ? '<div class="hol-note">🇰🇭 Public holidays (not counted): ' + esc(holGroups.map(function(g){ return (g.start === g.end ? g.start : g.start + '–' + g.end) + ' ' + g.name; }).join(' · ')) + '</div>' : ''; var presetsHtml = '' + '<div class="sub-cal-presets">' + '<div class="cal-preset-chip" data-sub-preset="6">Next 6 days</div>' + '<div class="cal-preset-chip" data-sub-preset="12">Next 2 weeks</div>' + '<div class="cal-preset-chip" data-sub-preset="month">Whole month</div>' + '<div class="cal-preset-chip" data-sub-preset="week">Rest of this week</div>' + '<div class="cal-preset-chip" data-sub-preset="clear">Clear</div>' + '</div>'; var chipsHtml = days ? ( '<div class="sub-date-chips">' + dates.map(function(ds){ return '<div class="sub-date-chip" data-sub-date-remove="' + ds + '">' + esc(formatCalendarDate(ds)) + ' ✕</div>'; }).join('') + '</div>' ) : '<div class="sub-cal-empty">Tap any dates to build your subscription. Tap again to remove a day.</div>'; var bonusRow = (days && willRedeem) ? '<div class="row"><span>🎁 Free cup reward (' + subFreeLabel() + ')</span><span>−$' + money(discount) + '</span></div>' : ''; var summaryHtml = days ? ( '<div class="sub-summary">' + '<div class="row"><span>Days selected</span><span>' + days + (days === 1 ? ' day' : ' days') + '</span></div>' + bonusRow + '<div class="row total"><span>Total</span><span>$' + money(total) + '</span></div>' + '</div>' ) : ''; var remarkHtml = '' + '<div class="remark-box">' + '<div class="remark-label"><span>Order remark</span><span class="count" id="subRemarkCount">' + state.subRemark.length + '/50</span></div>' + '<textarea id="subRemarkInput" maxlength="50" placeholder="Any note for us? (optional)">' + esc(state.subRemark) + '</textarea>' + '</div>'; return '' + '<div class="item-hero">' + hero + '</div>' + '<div class="detail-body">' + '<div class="nm">Subscribe · ' + esc(m.name) + '</div>' + '<div class="pr">$' + money(unit) + '/day</div>' + sugarHtml + '<div class="sec-label">Add-ons</div><div class="addon-row">' + addonsHtml + '</div>' + '<div class="sec-label">Pick your days</div>' + calHtml + holNoteHtml + presetsHtml + chipsHtml + '<div class="date-hint">Choose any days within the next month · Sundays and Cambodian public holidays are closed and not counted</div>' + summaryHtml + remarkHtml + '</div>'; } function renderCart(){
     var keys = Object.keys(state.cart);
     var undoHtml = state.lastRemoved ? ('<div class="undo-toast">Removed ' + esc(state.lastRemoved.name) + '<span class="undo-btn" id="undoRemoveBtn">Undo</span></div>') : ''; if (keys.length === 0){ return '<div class="empty-cart"><div class="t1">Your bag is empty</div><div class="t2">Add something tasty from the menu.</div></div>' + undoHtml; } var rowsHtml = keys.map(function(key){
       var e = state.cart[key];
@@ -1100,13 +1106,15 @@
     var canRedeem = state.freeCups > 0 && keys.length > 0;
     var redeemCapNote = (typeof state.lastCupPrice === 'number' && !isNaN(state.lastCupPrice))
       ? ' (up to $' + money(state.lastCupPrice) + ')' : '';
+    var nRed = redeemCountNow();
+    var maxRed = Math.min(state.freeCups || 0, cartCupCount());
     var redeemHtml = canRedeem ? (
-      '<div class="redeem-row" id="redeemToggle"><div class="lbl">Use free cup reward' + esc(redeemCapNote) + '</div>' +
-      '<div class="toggle' + (state.redeemFreeCup ? ' on' : '') + '"><div class="dot"></div></div></div>'
+      '<div class="redeem-row"><div class="lbl">Use free cups (' + state.freeCups + ' available)' + esc(redeemCapNote) + '</div>' +
+      '<div class="redeem-step"><button class="btn" id="redeemDec"' + (nRed <= 0 ? ' disabled' : '') + '>−</button><span class="n">' + nRed + '</span><button class="btn" id="redeemInc"' + (nRed >= maxRed ? ' disabled' : '') + '>+</button></div></div>'
     ) : '';
 
-    var discountRow = state.redeemFreeCup ? (
-      '<div class="row discount"><span>Free cup reward</span><span>–$' + money(totals.discount) + '</span></div>'
+    var discountRow = nRed > 0 ? (
+      '<div class="row discount"><span>Free cup reward' + (nRed > 1 ? ' ×' + nRed : '') + '</span><span>–$' + money(totals.discount) + '</span></div>'
     ) : '';
 
     var deliveryNoticeHtml = isDeliveryWindow() ? (
@@ -1141,7 +1149,7 @@
   function renderPay(){
     var sub = state.pendingSubscription;
     var totalVal = sub ? sub.total : computeTotal().total;
-    var subDaysLabel = sub ? (sub.days + ' day' + (sub.days === 1 ? '' : 's') + (sub.willRedeemFreeCup ? ' (last day free)' : '')) : '';
+    var subDaysLabel = sub ? (sub.days + ' day' + (sub.days === 1 ? '' : 's') + (sub.willRedeemFreeCup ? ' (' + (sub.freeCount > 1 ? 'last ' + sub.freeCount + ' days free' : 'last day free') + ')' : '')) : '';
     var subSummary = sub ? (
       '<div class="pay-sub-summary">' +
         esc(sub.item.name) + ' × ' + subDaysLabel + '<br>' +
@@ -1428,7 +1436,9 @@
       });
     });
 
-    var undoRemoveBtn = document.getElementById('undoRemoveBtn'); if (undoRemoveBtn) undoRemoveBtn.addEventListener('click', undoRemoveLast); var redeemToggle = document.getElementById('redeemToggle');
+    var undoRemoveBtn = document.getElementById('undoRemoveBtn'); if (undoRemoveBtn) undoRemoveBtn.addEventListener('click', undoRemoveLast); var rDec = document.getElementById('redeemDec'); if (rDec) rDec.addEventListener('click', function(){ changeRedeem(-1); });
+    var rInc = document.getElementById('redeemInc'); if (rInc) rInc.addEventListener('click', function(){ changeRedeem(1); });
+    var redeemToggle = document.getElementById('redeemToggle');
     if (redeemToggle) redeemToggle.addEventListener('click', toggleRedeem);
 
     content.querySelectorAll('[data-pickup-slot]').forEach(function(el){
