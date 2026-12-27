@@ -823,6 +823,7 @@
       .then(function(data){
         if (!data || !data.ok || !Array.isArray(data.soldOut)) return;
         var changed = false;
+        if (data.holidays && JSON.stringify(data.holidays) !== JSON.stringify(SUB_HOLIDAYS)){ SUB_HOLIDAYS = data.holidays; changed = true; }
         MENU.forEach(function(m){
           var now = data.soldOut.indexOf(m.id) !== -1;
           if (!!m.soldOut !== now){ m.soldOut = now; changed = true; }
@@ -908,17 +909,6 @@
       }
     });
   }
-  // Public holidays come from the server (api/_holidays.js) so the list can be
-  // updated without touching the app; the built-in copy is only a fallback.
-  function loadHolidays(){
-    fetch('/api/holidays')
-      .then(function(res){ return res.json(); })
-      .then(function(data){
-        if (data && data.ok && data.holidays){ SUB_HOLIDAYS = data.holidays; if (state.screen === 'subscribe') render(); }
-      })
-      .catch(function(err){ console.error('Failed to load holidays', err); });
-  }
-  loadHolidays();
   function addUsualToCart(){
     if (!state.usual) return;
     cartInc(state.usual.id, state.usual.sugar || '100%', {});
