@@ -121,6 +121,7 @@ export default async function handler(req, res) {
   if (isSubscription) { const item = order.items[0]; const unitPrice = Number(item && item.unitPrice) || 0; const today = todayInPhnomPenh(); const maxSubDate = addOneMonth(today); const rawSubDates = Array.isArray(order.subDates) ? order.subDates : []; const subDates = Array.from(new Set(rawSubDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))).filter((d) => { if (d < today || d > maxSubDate) return false; const dow = new Date(`${d}T00:00:00Z`).getUTCDay(); return dow !== 0 && !isHoliday(d); }).sort().slice(0, MAX_SUB_DAYS); if (subDates.length < 1) { return res.status(400).json({ ok: false, error: 'Subscription must include at least one valid day (Mon-Sat, not a public holiday, within the next month)' }); } const subDays = subDates.length; const subStartDate = subDates[0];
 
       let freeCupApplied = false;
+        let subFreeN = 0;
         let priorLastCupPrice = null;
         const subUserId = order.customer && order.customer.id != null ? String(order.customer.id) : null;
         if (subUserId) {
@@ -140,8 +141,9 @@ export default async function handler(req, res) {
                           stamps = priorTotal % STAMPS_NEEDED;
                           if (priorAvailable > 0) {
                                       freeCupApplied = true;
-                                      await client.incr(usedKey);
-                                      freeCups = Math.max(0, priorAvailable - 1);
+                                      subFreeN = Math.min(priorAvailable, subDays);
+                                      await client.incrBy(usedKey, subFreeN);
+                                      freeCups = Math.max(0, priorAvailable - subFreeN);
                           } else {
                                       freeCups = 0;
                           }
@@ -150,11 +152,12 @@ export default async function handler(req, res) {
                 }
         }
 
-      const subFreeDate = freeCupApplied ? subDates[subDates.length - 1] : null;
-        const paidDays = subDays - (freeCupApplied ? 1 : 0);
+      const subFreeDates = subFreeN > 0 ? subDates.slice(subDates.length - subFreeN) : [];
+        const subFreeDate = subFreeN > 0 ? subDates[subDates.length - 1] : null;
+        const paidDays = subDays - subFreeN;
 
       appliedDiscount = freeCupApplied
-          ? Math.min(unitPrice, (priorLastCupPrice != null && !isNaN(priorLastCupPrice)) ? priorLastCupPrice : unitPrice, MAX_REDEEM_PRICE)
+          ? Math.round(subFreeN * Math.min(unitPrice, (priorLastCupPrice != null && !isNaN(priorLastCupPrice)) ? priorLastCupPrice : unitPrice, MAX_REDEEM_PRICE) * 100) / 100
               : 0;
         const subSubtotal = Math.round(unitPrice * subDays * 100) / 100;
         appliedTotal = Math.max(0, Math.round((subSubtotal - appliedDiscount) * 100) / 100);
@@ -187,13 +190,14 @@ export default async function handler(req, res) {
               items: [item],
               subtotal: subSubtotal, discount: appliedDiscount, total: appliedTotal,
               redeemedFreeCup: freeCupApplied, remark,
-              subStartDate, subDays, subFreeDate,
+              subStartDate, subDays, subFreeDate, subFreeDates, redeemedFreeCups: subFreeN,
               subDates, subValidUntil: subDates[subDates.length - 1],
               subRedeemedDates: [],
               status: 'pending', confirmedByName: null,
       });
   } else {
         let redeemApplied = false;
+        let redeemN = 0;
         const userId = order.customer && order.customer.id != null ? String(order.customer.id) : null;
 
       if (userId) {
@@ -214,16 +218,24 @@ export default async function handler(req, res) {
                         const priorAvailable = Math.max(0, Math.floor(priorTotal / STAMPS_NEEDED) - priorUsed);
                         const priorLastCupPrice = lastPriceStr != null ? parseFloat(lastPriceStr) : null;
 
-                if (order.redeemedFreeCup && priorAvailable > 0) {
+                const requestedRedeems = Math.max(0, parseInt(order.redeemCount, 10) || (order.redeemedFreeCup ? 1 : 0));
+                redeemN = Math.min(requestedRedeems, priorAvailable, cupsInOrder);
+                if (redeemN > 0) {
                             redeemApplied = true;
-                            await client.incr(usedKey);
+                            await client.incrBy(usedKey, redeemN);
                 }
 
                 if (redeemApplied) {
-                            const maxUnitPrice = order.items.reduce((max, item) => Math.max(max, Number(item.unitPrice) || 0), 0);
-                            appliedDiscount = (priorLastCupPrice != null && !isNaN(priorLastCupPrice))
-                              ? Math.min(maxUnitPrice, priorLastCupPrice, MAX_REDEEM_PRICE)
-                                          : Math.min(maxUnitPrice, MAX_REDEEM_PRICE);
+                            const cupPrices = [];
+                            order.items.forEach((item) => {
+                                        const q = Number(item.qty) || 0;
+                                        const up = Number(item.unitPrice) || 0;
+                                        for (let i = 0; i < q; i++) cupPrices.push(up);
+                            });
+                            cupPrices.sort((a, b) => b - a);
+                            const hasCap = priorLastCupPrice != null && !isNaN(priorLastCupPrice);
+                            appliedDiscount = cupPrices.slice(0, redeemN).reduce((sum, p) => sum + Math.min(p, hasCap ? priorLastCupPrice : p, MAX_REDEEM_PRICE), 0);
+                            appliedDiscount = Math.round(appliedDiscount * 100) / 100;
                 }
                         appliedTotal = Math.max(0, subtotal - appliedDiscount);
 
@@ -231,7 +243,7 @@ export default async function handler(req, res) {
                             const price = Number(item.unitPrice) || 0;
                             return sum + (price >= MIN_STAMP_PRICE ? (Number(item.qty) || 0) : 0);
                 }, 0);
-                        const stampEarningCups = Math.max(0, eligibleCups - (redeemApplied ? 1 : 0));
+                        const stampEarningCups = Math.max(0, eligibleCups - redeemN);
                         const newTotal = await client.incrBy(totalKey, stampEarningCups);
                         const usedStr2 = await client.get(usedKey);
                         const used2 = parseInt(usedStr2 || '0', 10) || 0;
@@ -252,7 +264,7 @@ export default async function handler(req, res) {
 
       resolvedOrder = Object.assign({}, order, {
               orderCode,
-              discount: appliedDiscount, total: appliedTotal, remark, redeemedFreeCup: redeemApplied,
+              discount: appliedDiscount, total: appliedTotal, remark, redeemedFreeCup: redeemApplied, redeemedFreeCups: redeemN,
               status: 'pending', confirmedByName: null,
       });
   }
@@ -322,5 +334,6 @@ export default async function handler(req, res) {
         discount: appliedDiscount, total: appliedTotal, lastCupPrice,
         subValidUntil: resolvedOrder.subValidUntil || null,
         subFreeDate: typeof resolvedOrder.subFreeDate !== 'undefined' ? resolvedOrder.subFreeDate : null,
+        subFreeDates: resolvedOrder.subFreeDates || [],
   });
 }
