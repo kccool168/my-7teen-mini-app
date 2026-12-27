@@ -106,6 +106,10 @@ async function handleCallback(cq, BOT_TOKEN) {
   const staffName = [cq.from && cq.from.first_name, cq.from && cq.from.last_name]
       .filter(Boolean).join(' ') || (cq.from && cq.from.username) || 'Staff';
 
+  if (action === 'stp' || action === 'stpa') {
+        return handleStampCallback(client, BOT_TOKEN, cq, action, orderCode);
+  }
+
   if (action === 'subredeem') {
         const result = await redeemSubscriptionDay(client, BOT_TOKEN, orderCode, staffName);
         return answerCallback(BOT_TOKEN, cq.id, result.message, result.alert);
@@ -469,6 +473,140 @@ function buildLoyaltyReportMessage(rows) {
   return lines.join('\n');
 }
 
+// ---- "/stamps" (owner only) -- manually add or remove loyalty stamps. Works
+//      as a command ("/stamps @username +1", "/stamps Sreyneath -1") or as a
+//      tap-through list ("/stamps" alone). The customer is notified directly
+//      after every change. Customers are found from order records (14-day
+//      TTL), the only place their Telegram id and name/username are kept. ----
+const STAMP_GOAL = 6;
+
+async function loadStampCustomers(client) {
+  const byId = new Map();
+  for await (const key of client.scanIterator({ MATCH: 'order:*', COUNT: 100 })) {
+    const raw = await client.get(key);
+    if (!raw) continue;
+    let order;
+    try { order = JSON.parse(raw); } catch (e) { continue; }
+    const c = order.customer || {};
+    if (c.id == null) continue;
+    const uid = String(c.id);
+    const ts = order.timestamp ? new Date(order.timestamp).getTime() : 0;
+    const prev = byId.get(uid);
+    if (!prev || ts > prev.ts) {
+      byId.set(uid, { id: uid, ts: ts, username: c.username || null, name: [c.firstName, c.lastName].filter(Boolean).join(' ') });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function stampCustomerLabel(c) {
+  const handle = c.username ? '@' + c.username : '';
+  if (c.name) return c.name + (handle ? ' (' + handle + ')' : '');
+  return handle || ('id ' + c.id);
+}
+
+async function readStampStatus(client, userId) {
+  const total = parseInt((await client.get('user:' + userId + ':total')) || '0', 10) || 0;
+  const used = parseInt((await client.get('user:' + userId + ':used')) || '0', 10) || 0;
+  return { total: total, stamps: total % STAMP_GOAL, freeCups: Math.max(0, Math.floor(total / STAMP_GOAL) - used) };
+}
+
+async function applyStampDelta(client, userId, delta) {
+  const totalKey = 'user:' + userId + ':total';
+  const total = await client.incrBy(totalKey, delta);
+  if (total < 0) await client.set(totalKey, '0');
+  return readStampStatus(client, userId);
+}
+
+async function notifyStampChange(BOT_TOKEN, c, delta, st) {
+  const who = c.name ? c.name.split(' ')[0] : 'there';
+  const changeLine = delta > 0
+    ? 'You just earned +' + delta + ' stamp' + (delta === 1 ? '' : 's') + ' at 7Teen Cafe!'
+    : 'Your stamp balance was adjusted by ' + delta + ' at 7Teen Cafe.';
+  const freeLine = st.freeCups > 0 ? '\n\nYou have ' + st.freeCups + ' free cup' + (st.freeCups === 1 ? '' : 's') + ' ready to redeem!' : '';
+  const text = 'Hey ' + who + '! ' + changeLine + '\n\n☕ Stamps: ' + st.stamps + '/' + STAMP_GOAL + freeLine;
+  try {
+    const res = await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: c.id, text: text }),
+    });
+    const data = await res.json();
+    return !!(res.ok && data.ok);
+  } catch (err) {
+    console.error('Stamp change notify failed', err);
+    return false;
+  }
+}
+
+function stampPanelText(c, st, note) {
+  return stampCustomerLabel(c) + '\n☕ ' + st.stamps + '/' + STAMP_GOAL + ' stamps · ' + st.freeCups + ' free cup' + (st.freeCups === 1 ? '' : 's') + (note ? '\n\n' + note : '');
+}
+
+function stampPanelKeyboard(userId) {
+  return { inline_keyboard: [
+    [{ text: '➕ +1 stamp', callback_data: 'stpa:' + userId + ':1' }, { text: '➖ -1 stamp', callback_data: 'stpa:' + userId + ':-1' }],
+    [{ text: '⬅️ All customers', callback_data: 'stp:list' }, { text: 'Done', callback_data: 'stp:done' }],
+  ] };
+}
+
+function stampListKeyboard(customers) {
+  const sorted = customers.slice().sort(function (a, b) { return stampCustomerLabel(a).toLowerCase().localeCompare(stampCustomerLabel(b).toLowerCase()); }).slice(0, 60);
+  const rows = sorted.map(function (c) { return [{ text: stampCustomerLabel(c), callback_data: 'stp:' + c.id }]; });
+  rows.push([{ text: 'Done', callback_data: 'stp:done' }]);
+  return { inline_keyboard: rows };
+}
+
+async function editStampMessage(BOT_TOKEN, chatId, messageId, text, markup) {
+  if (chatId == null || messageId == null) return;
+  try {
+    await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/editMessageText', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, message_id: messageId, text: text, reply_markup: markup }),
+    });
+  } catch (err) {
+    console.error('editStampMessage failed', err);
+  }
+}
+
+async function handleStampCallback(client, BOT_TOKEN, cq, action, arg) {
+  if (String(cq.from && cq.from.id) !== OWNER_ID) return answerCallback(BOT_TOKEN, cq.id, 'Owner only.', true);
+  const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+  const messageId = cq.message && cq.message.message_id;
+  try {
+    if (action === 'stp') {
+      if (arg === 'done') {
+        await editStampMessage(BOT_TOKEN, chatId, messageId, 'Stamp editor closed.', { inline_keyboard: [] });
+        return answerCallback(BOT_TOKEN, cq.id, 'Closed');
+      }
+      const customers = await loadStampCustomers(client);
+      if (arg === 'list') {
+        await editStampMessage(BOT_TOKEN, chatId, messageId, 'Pick a customer to adjust stamps:', stampListKeyboard(customers));
+        return answerCallback(BOT_TOKEN, cq.id, 'OK');
+      }
+      const c = customers.find(function (x) { return x.id === arg; });
+      if (!c) return answerCallback(BOT_TOKEN, cq.id, 'Customer not found (no order in the last 14 days).', true);
+      const st = await readStampStatus(client, c.id);
+      await editStampMessage(BOT_TOKEN, chatId, messageId, stampPanelText(c, st), stampPanelKeyboard(c.id));
+      return answerCallback(BOT_TOKEN, cq.id, 'OK');
+    }
+    const parts = String(arg).split(':');
+    const userId = parts[0];
+    const delta = parseInt(parts[1], 10);
+    if (!userId || !Number.isFinite(delta) || delta === 0) return answerCallback(BOT_TOKEN, cq.id, 'Unrecognized action');
+    const customers = await loadStampCustomers(client);
+    const c = customers.find(function (x) { return x.id === userId; });
+    if (!c) return answerCallback(BOT_TOKEN, cq.id, 'Customer not found (no order in the last 14 days).', true);
+    const st = await applyStampDelta(client, userId, delta);
+    const notified = await notifyStampChange(BOT_TOKEN, c, delta, st);
+    const note = (delta > 0 ? 'Added +' + delta : 'Removed ' + Math.abs(delta)) + ' stamp' + (Math.abs(delta) === 1 ? '' : 's') + '. Customer ' + (notified ? 'notified ✅' : 'could not be notified ⚠️');
+    await editStampMessage(BOT_TOKEN, chatId, messageId, stampPanelText(c, st, note), stampPanelKeyboard(c.id));
+    return answerCallback(BOT_TOKEN, cq.id, delta > 0 ? 'Stamp added' : 'Stamp removed');
+  } catch (err) {
+    console.error('Stamp callback failed', err);
+    return answerCallback(BOT_TOKEN, cq.id, 'Something went wrong.', true);
+  }
+}
+
 async function handleMessage(message, BOT_TOKEN) {
     const skipCommandText = message && typeof message.text === 'string' ? message.text.trim() : '';
     if (/^\/start\b/i.test(skipCommandText) && message.from && message.chat) {
@@ -563,6 +701,59 @@ async function handleMessage(message, BOT_TOKEN) {
       }
       const summary = `Reminder sent.\nKnown customers: ${result.knownUsers}\nActive subscribers (skipped): ${result.activeSubscribers}\nAlready ordered since 1PM (skipped): ${result.orderedSince1pm}\nReminded: ${result.reminded}`;
       await sendPlainMessage(BOT_TOKEN, message.chat.id, summary);
+      return;
+    }
+
+    if (/^\/stamps\b/i.test(skipCommandText) && message.from && message.chat) {
+      if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
+      let reply = null;
+      let keyboard = null;
+      try {
+        const parts = skipCommandText.match(/^\/stamps(?:@\w+)?\s*(.*)$/i);
+        let args = (parts[1] || '').trim();
+        let delta = null;
+        const dm = args.match(/(?:^|\s)([+-]?\d+)$/);
+        if (dm) { delta = parseInt(dm[1], 10); args = args.slice(0, args.length - dm[0].length).trim(); }
+        if (delta !== null && Math.abs(delta) > 20) {
+          reply = 'That looks like a typo (' + delta + '). Please use a number between -20 and 20.';
+        } else {
+          const client = await getClient();
+          const customers = await loadStampCustomers(client);
+          const q = args.replace(/^@/, '').toLowerCase();
+          let matches = customers;
+          if (q) {
+            matches = customers.filter(function (c) {
+              return (c.username && c.username.toLowerCase().indexOf(q) !== -1) || (c.name && c.name.toLowerCase().indexOf(q) !== -1);
+            });
+            const exact = customers.filter(function (c) { return c.username && c.username.toLowerCase() === q; });
+            if (exact.length === 1) matches = exact;
+          }
+          if (!q) {
+            reply = 'Pick a customer to adjust stamps:';
+            keyboard = stampListKeyboard(customers);
+          } else if (matches.length === 0) {
+            reply = 'No customer matching "' + args + '" has ordered in the last 14 days, so I cannot find their Telegram id. Try /stamps alone to see everyone I can reach.';
+          } else if (matches.length > 1) {
+            reply = 'Several customers match "' + args + '". Tap one:';
+            keyboard = stampListKeyboard(matches);
+          } else {
+            const c = matches[0];
+            if (delta === null || delta === 0) {
+              const st = await readStampStatus(client, c.id);
+              reply = stampPanelText(c, st);
+            } else {
+              const st = await applyStampDelta(client, c.id, delta);
+              const notified = await notifyStampChange(BOT_TOKEN, c, delta, st);
+              reply = stampPanelText(c, st, (delta > 0 ? 'Added +' + delta : 'Removed ' + Math.abs(delta)) + ' stamp' + (Math.abs(delta) === 1 ? '' : 's') + '. Customer ' + (notified ? 'notified ✅' : 'could not be notified ⚠️'));
+            }
+            keyboard = stampPanelKeyboard(c.id);
+          }
+        }
+      } catch (err) {
+        console.error('/stamps command failed', err);
+        reply = 'Something went wrong -- please try again.';
+      }
+      await sendPlainMessage(BOT_TOKEN, message.chat.id, reply, keyboard);
       return;
     }
 
