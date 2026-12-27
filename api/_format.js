@@ -270,15 +270,20 @@ function subscriptionDrinkLine(order) {
     return `☕ ${esc(item.name)}${detailStr} — $${money(item.unitPrice)}/day`;
 }
 
+function freeDatesOf(order) {
+    if (Array.isArray(order.subFreeDates) && order.subFreeDates.length) return order.subFreeDates;
+    return order.subFreeDate ? [order.subFreeDate] : [];
+}
+
 function tagFreeDate(dateLabel, dateStr, order) {
-    return (order.subFreeDate && dateStr === order.subFreeDate) ? `${dateLabel} 🎁Free` : dateLabel;
+    return ((Array.isArray(order.subFreeDates) && order.subFreeDates.indexOf(dateStr) !== -1) || (order.subFreeDate && dateStr === order.subFreeDate)) ? `${dateLabel} 🎁Free` : dateLabel;
 }
 
 function subscriptionGroupLines(order) {
     const lines = [subscriptionDrinkLine(order)];
     const totalDays = Array.isArray(order.subDates) ? order.subDates.length : (order.subDays || 0);
     lines.push(`📅 ${esc(formatCalendarDate(order.subStartDate))} → ${esc(formatCalendarDate(order.subValidUntil))} (${totalDays} day${totalDays === 1 ? '' : 's'})`);
-    if (order.subFreeDate) lines.push(`🎁 ${esc(formatCalendarDateShort(order.subFreeDate))} is free — redeemed from loyalty reward`);
+    { const fd = freeDatesOf(order); if (fd.length) lines.push('🎁 ' + esc(fd.map(formatCalendarDateShort).join(', ')) + (fd.length === 1 ? ' is' : ' are') + ' free — redeemed from loyalty reward'); }
     if (order.status === 'paid' && Array.isArray(order.subDates)) {
           const redeemed = Array.isArray(order.subRedeemedDates) ? order.subRedeemedDates : [];
           const checklist = order.subDates.map((d) => {
@@ -301,7 +306,7 @@ export function formatGroupMessage(order) {
     lines.push(...itemLines(order));
     lines.push('');
     lines.push(`Subtotal: $${money(order.subtotal)}`);
-    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward: −$${money(order.discount)}`);
+    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward${order.redeemedFreeCups > 1 ? ' ×' + order.redeemedFreeCups : ''}: −$${money(order.discount)}`);
     lines.push(`<b>Total: $${money(order.total)}</b>`);
     lines.push('');
 
@@ -325,7 +330,7 @@ function formatSubscriptionGroupMessage(order) {
     lines.push(...subscriptionGroupLines(order));
     lines.push('');
     lines.push(`Subtotal: $${money(order.subtotal)}`);
-    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward: −$${money(order.discount)}`);
+    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward${order.redeemedFreeCups > 1 ? ' ×' + order.redeemedFreeCups : ''}: −$${money(order.discount)}`);
     lines.push(`<b>Total: $${money(order.total)}</b>`);
     lines.push('');
 
@@ -373,7 +378,7 @@ export function formatReceiptMessage(order, stamps, freeCups, stampsNeeded) {
     lines.push(...itemLines(order));
     lines.push('');
     lines.push(`Subtotal: $${money(order.subtotal)}`);
-    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward: −$${money(order.discount)}`);
+    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward${order.redeemedFreeCups > 1 ? ' ×' + order.redeemedFreeCups : ''}: −$${money(order.discount)}`);
     lines.push(`<b>Total: $${money(order.total)}</b>`);
     lines.push('');
     lines.push('✅ Order Accepted');
@@ -399,7 +404,7 @@ function formatSubscriptionReceiptMessage(order) {
     lines.push('');
     lines.push(subscriptionDrinkLine(order));
     lines.push(`Subtotal: $${money(order.subtotal)}`);
-    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward: −$${money(order.discount)}`);
+    if (order.redeemedFreeCup && order.discount) lines.push(`Free cup reward${order.redeemedFreeCups > 1 ? ' ×' + order.redeemedFreeCups : ''}: −$${money(order.discount)}`);
     lines.push(`<b>Total: $${money(order.total)}</b>`);
     lines.push('');
     lines.push('✅ Order Accepted');
@@ -407,7 +412,7 @@ function formatSubscriptionReceiptMessage(order) {
     lines.push('');
     const dateList = (order.subDates || []).map((d) => tagFreeDate(formatCalendarDateShort(d), d, order)).join(', ');
     lines.push(`Your Subscription valid until ${esc(formatCalendarDate(order.subValidUntil))}: ${esc(dateList)}`);
-    if (order.subFreeDate) lines.push(`🎁 ${esc(formatCalendarDateShort(order.subFreeDate))} is free — redeemed from your loyalty reward!`);
+    { const fd = freeDatesOf(order); if (fd.length) lines.push('🎁 ' + esc(fd.map(formatCalendarDateShort).join(', ')) + (fd.length === 1 ? ' is' : ' are') + ' free — redeemed from your loyalty reward!'); }
     lines.push('');
     lines.push('Thank you for subscribing to 7Teen Café! 💙');
 
