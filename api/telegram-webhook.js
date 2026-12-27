@@ -704,6 +704,46 @@ async function handleMessage(message, BOT_TOKEN) {
       return;
     }
 
+    if (/^\/clearorders\b/i.test(skipCommandText) && message.from && message.chat) {
+      if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
+      let reply = '';
+      try {
+        const m = skipCommandText.match(/^\/clearorders(?:@\w+)?\s+@?(\w+)\s*$/i);
+        if (!m) {
+          reply = 'Usage: /clearorders @username\nDeletes that customer\'s orders and subscriptions placed TODAY (Cambodia time) from the server. Stamps and free cups are not changed.';
+        } else {
+          const uname = m[1].toLowerCase();
+          const client = await getClient();
+          const dayOf = (ms) => new Date(ms + 7 * 3600 * 1000).toISOString().slice(0, 10);
+          const todayStr = dayOf(Date.now());
+          const removed = [];
+          for await (const key of client.scanIterator({ MATCH: 'order:*', COUNT: 100 })) {
+            const raw = await client.get(key);
+            if (!raw) continue;
+            let order;
+            try { order = JSON.parse(raw); } catch (e) { continue; }
+            const cu = order.customer || {};
+            if (String(cu.username || '').toLowerCase() !== uname) continue;
+            const ts = order.timestamp ? new Date(order.timestamp).getTime() : 0;
+            if (!ts || dayOf(ts) !== todayStr) continue;
+            const code = order.orderCode || String(key).slice(6);
+            await client.del(key);
+            try { await client.sRem('active_subscriptions', code); } catch (e) {}
+            try { await client.sRem('pending_orders', code); } catch (e) {}
+            removed.push(code);
+          }
+          reply = removed.length
+            ? 'Deleted ' + removed.length + ' order(s) from @' + m[1] + ' placed today: ' + removed.join(', ') + '\nStamps and free cups were not changed.'
+            : 'No orders from @' + m[1] + ' placed today were found.';
+        }
+      } catch (err) {
+        console.error('/clearorders failed', err);
+        reply = 'Could not clear orders — please try again.';
+      }
+      await sendPlainMessage(BOT_TOKEN, message.chat.id, reply);
+      return;
+    }
+
     if (/^\/stamps\b/i.test(skipCommandText) && message.from && message.chat) {
       if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
       let reply = null;
