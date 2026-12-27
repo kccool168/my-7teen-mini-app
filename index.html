@@ -755,7 +755,7 @@
     var cartSnapshot = JSON.parse(JSON.stringify(cart));
     var pickupSlotSnapshot = state.pickupSlot;
     setState({
-      confirmPickupSlot: pickupSlotSnapshot, confirmStampsBefore: stampsBeforeOrder, confirmCupsEarned: cupsInOrder, lastOrderItems: cartSnapshot,
+      confirmPickupSlot: pickupSlotSnapshot, confirmStampsBefore: stampsBeforeOrder, confirmCupsEarned: Math.max(0, cupsInOrder - spentFreeCup), lastOrderItems: cartSnapshot,
       screen: 'confirm', orderCode: null, cart: {},
       redeemFreeCup: false, redeemCount: 0, showReceiptNotice: false, remark: '',
       paymentStatus: 'pending', orderTime: timestamp, confirmSubInfo: null,
@@ -765,7 +765,7 @@
     sendOrder(orderPayload);
   }
 
-  function paySubscription(sub){ var remark = (sub.remark || '').trim().slice(0, 50); var timestamp = new Date().toISOString(); var orderPayload = { orderType: 'subscription', items: [{ name: sub.item.name, qty: 1, sugar: sub.sugar, addons: addonLabels(sub.addons), unitPrice: sub.unitPrice, }], subDates: sub.dates, subtotal: sub.total, discount: 0, total: sub.total, redeemedFreeCup: false, remark: remark, customer: tgUser ? { id: tgUser.id, firstName: tgUser.first_name, lastName: tgUser.last_name, username: tgUser.username, } : null, timestamp: timestamp, }; setState({ screen: 'confirm', orderCode: null, pendingSubscription: null, showReceiptNotice: false, paymentStatus: 'pending', orderTime: timestamp, confirmCupsEarned: sub.days, confirmSubInfo: { validUntil: sub.validUntil, dates: sub.dates, itemName: sub.item.name, days: sub.days, freeDate: null, startDate: sub.startDate, }, }); sendOrder(orderPayload); } function sendOrder(payload){
+  function paySubscription(sub){ var remark = (sub.remark || '').trim().slice(0, 50); var timestamp = new Date().toISOString(); var orderPayload = { orderType: 'subscription', items: [{ name: sub.item.name, qty: 1, sugar: sub.sugar, addons: addonLabels(sub.addons), unitPrice: sub.unitPrice, }], subDates: sub.dates, subtotal: sub.total, discount: 0, total: sub.total, redeemedFreeCup: false, remark: remark, customer: tgUser ? { id: tgUser.id, firstName: tgUser.first_name, lastName: tgUser.last_name, username: tgUser.username, } : null, timestamp: timestamp, }; setState({ screen: 'confirm', orderCode: null, pendingSubscription: null, showReceiptNotice: false, paymentStatus: 'pending', orderTime: timestamp, confirmCupsEarned: Math.max(0, sub.days - (sub.freeCount || 0)), confirmSubInfo: { validUntil: sub.validUntil, dates: sub.dates, itemName: sub.item.name, days: sub.days, freeDate: null, startDate: sub.startDate, }, }); sendOrder(orderPayload); } function sendOrder(payload){
     haptic('medium');
     fetch(ORDER_ENDPOINT, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
