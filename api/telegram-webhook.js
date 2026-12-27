@@ -570,22 +570,11 @@ async function editStampMessage(BOT_TOKEN, chatId, messageId, text, markup) {
   }
 }
 
-// ---- "/broadcast" (owner only) -- one-off announcement to every customer
-//      the bot knows (anyone with loyalty data or a recent order). Preview +
-//      confirm button first; progress is tracked in Redis so tapping again
-//      resumes instead of re-sending. ----
-const BROADCAST_ID = 'whatsnew-2026-12-27';
-const BROADCAST_TEXT = [
-  '\uD83D\uDE80 What\'s New on 7Teen Cafe - Mini App:',
-  '',
-  '\uD83C\uDF81 Use all your free cups. You can now redeem more than 1 free cup at a time.',
-  '',
-  '\uD83D\uDCC5 Subscribe longer. Choose up to a full month (maximum 24 days), on any days you like. Sundays and public holidays are excluded.',
-  '',
-  '\uD83C\uDF6C Sugar level. It\'s now easier to find and change in your bag.',
-  '',
-  'Open the app to try it. Thank you for ordering with us! \uD83D\uDC99',
-].join('\n');
+// ---- "/broadcast" (owner only) -- announcement to all customers or to specific
+//      customers. Usage: /broadcast <message>  or  /broadcast @user1 @user2 <message>.
+//      Shows a preview first; nothing is sent until a button is tapped. Progress is
+//      tracked in Redis per broadcast so tapping Continue never re-sends. ----
+const BROADCAST_DRAFT_KEY = 'broadcast:draft';
 
 async function loadBroadcastRecipients(client) {
   const ids = new Set();
@@ -598,10 +587,37 @@ async function loadBroadcastRecipients(client) {
   return Array.from(ids);
 }
 
-async function sendBroadcastBatch(client, BOT_TOKEN, ids) {
-  const sentKey = 'broadcast:' + BROADCAST_ID + ':sent';
+async function loadBroadcastDraft(client) {
+  const raw = await client.get(BROADCAST_DRAFT_KEY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+async function saveBroadcastDraft(client, draft) {
+  await client.set(BROADCAST_DRAFT_KEY, JSON.stringify(draft));
+  await client.expire(BROADCAST_DRAFT_KEY, 86400);
+}
+
+async function buildBroadcastPreview(client, draft) {
+  const cancelRow = [{ text: 'Cancel', callback_data: 'bc:cancel' }];
+  let line, rows;
+  if (draft.targetIds && draft.targetIds.length) {
+    line = 'To: ' + (draft.labels || []).join(', ') + ' (' + draft.targetIds.length + ')';
+    rows = [[{ text: 'Send to listed (' + draft.targetIds.length + ')', callback_data: 'bc:go' }], cancelRow];
+  } else {
+    const ids = await loadBroadcastRecipients(client);
+    line = 'To: ALL ' + ids.length + ' customers';
+    rows = [[{ text: 'Send to all (' + ids.length + ')', callback_data: 'bc:go' }], [{ text: 'Send to specific user', callback_data: 'bc:pick' }], cancelRow];
+  }
+  if (draft.missing && draft.missing.length) line += '\nNot found: ' + draft.missing.map(function (h) { return '@' + h; }).join(', ');
+  const text = '\uD83D\uDCE3 Broadcast preview\n\n' + draft.text + '\n\n----------\n' + line + '\nCheck it, then tap a button. Nothing is sent yet.';
+  return { text: text, markup: { inline_keyboard: rows } };
+}
+
+async function sendBroadcastBatch(client, BOT_TOKEN, ids, draft) {
+  const sentKey = 'broadcast:' + draft.id + ':sent';
   const done = new Set((await client.sMembers(sentKey)).map(String));
-  const todo = ids.filter(function (id) { return !done.has(id); });
+  const todo = ids.filter(function (id) { return !done.has(String(id)); });
   const start = Date.now();
   let sent = 0, failed = 0, processed = 0;
   for (let i = 0; i < todo.length && Date.now() - start < 6500; i += 25) {
@@ -610,33 +626,24 @@ async function sendBroadcastBatch(client, BOT_TOKEN, ids) {
       try {
         const r = await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: id, text: BROADCAST_TEXT }),
+          body: JSON.stringify({ chat_id: id, text: draft.text }),
         });
         const j = await r.json();
         if (j && j.ok) sent++; else failed++;
       } catch (e) { failed++; }
-      try { await client.sAdd(sentKey, id); } catch (e) {}
+      try { await client.sAdd(sentKey, String(id)); } catch (e) {}
       processed++;
     }));
-    await new Promise(function (r) { setTimeout(r, 1000); });
+    if (i + 25 < todo.length) await new Promise(function (r) { setTimeout(r, 1000); });
   }
-  return { sent: sent, failed: failed, remaining: todo.length - processed, already: done.size };
+  try { await client.expire(sentKey, 2592000); } catch (e) {}
+  return { sent: sent, failed: failed, remaining: todo.length - processed };
 }
 
-async function handleBroadcastCallback(client, BOT_TOKEN, cq, arg) {
-  if (String(cq.from && cq.from.id) !== OWNER_ID) return answerCallback(BOT_TOKEN, cq.id, 'Owner only.', true);
-  const chatId = cq.message && cq.message.chat && cq.message.chat.id;
-  const messageId = cq.message && cq.message.message_id;
-  if (arg === 'cancel') {
-    await editStampMessage(BOT_TOKEN, chatId, messageId, 'Broadcast cancelled. Nothing was sent.', { inline_keyboard: [] });
-    return answerCallback(BOT_TOKEN, cq.id, 'Cancelled');
-  }
-  if (arg !== 'go') return answerCallback(BOT_TOKEN, cq.id, 'Unrecognized action');
-  await answerCallback(BOT_TOKEN, cq.id, 'Sending...');
-  const ids = await loadBroadcastRecipients(client);
-  const res = await sendBroadcastBatch(client, BOT_TOKEN, ids);
-  const total = await client.sCard('broadcast:' + BROADCAST_ID + ':sent');
-  let text = 'Broadcast: ' + total + ' of ' + ids.length + ' customers processed.\nThis round: ' + res.sent + ' delivered, ' + res.failed + ' failed (blocked the bot or never started it).';
+async function runBroadcast(client, BOT_TOKEN, chatId, messageId, draft) {
+  const ids = (draft.targetIds && draft.targetIds.length) ? draft.targetIds : await loadBroadcastRecipients(client);
+  const res = await sendBroadcastBatch(client, BOT_TOKEN, ids, draft);
+  let text = 'Broadcast sent: ' + res.sent + ' delivered, ' + res.failed + ' failed (blocked the bot or never started it), out of ' + ids.length + ' recipient(s).';
   let markup = { inline_keyboard: [] };
   if (res.remaining > 0) {
     text += '\n' + res.remaining + ' still waiting. Tap Continue.';
@@ -645,6 +652,51 @@ async function handleBroadcastCallback(client, BOT_TOKEN, cq, arg) {
     text += '\nDone.';
   }
   await editStampMessage(BOT_TOKEN, chatId, messageId, text, markup);
+}
+
+async function handleBroadcastCallback(client, BOT_TOKEN, cq, arg) {
+  if (String(cq.from && cq.from.id) !== OWNER_ID) return answerCallback(BOT_TOKEN, cq.id, 'Owner only.', true);
+  const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+  const messageId = cq.message && cq.message.message_id;
+  if (arg === 'cancel') {
+    try { await client.del(BROADCAST_DRAFT_KEY); } catch (e) {}
+    await editStampMessage(BOT_TOKEN, chatId, messageId, 'Broadcast cancelled. Nothing was sent.', { inline_keyboard: [] });
+    return answerCallback(BOT_TOKEN, cq.id, 'Cancelled');
+  }
+  const draft = await loadBroadcastDraft(client);
+  if (!draft) return answerCallback(BOT_TOKEN, cq.id, 'Draft expired. Send /broadcast again.', true);
+  if (arg === 'pick') {
+    const customers = (await loadStampCustomers(client)).sort(function (a, b) { return b.ts - a.ts; }).slice(0, 40);
+    const rows = [];
+    for (let i = 0; i < customers.length; i += 2) {
+      rows.push(customers.slice(i, i + 2).map(function (c) { return { text: stampCustomerLabel(c).slice(0, 30), callback_data: 'bc:u:' + c.id }; }));
+    }
+    rows.push([{ text: 'Back', callback_data: 'bc:back' }, { text: 'Cancel', callback_data: 'bc:cancel' }]);
+    await editStampMessage(BOT_TOKEN, chatId, messageId, 'Pick the customer to send this message to (most recent first):', { inline_keyboard: rows });
+    return answerCallback(BOT_TOKEN, cq.id, '');
+  }
+  if (arg === 'back') {
+    const pv = await buildBroadcastPreview(client, draft);
+    await editStampMessage(BOT_TOKEN, chatId, messageId, pv.text, pv.markup);
+    return answerCallback(BOT_TOKEN, cq.id, '');
+  }
+  if (arg.indexOf('u:') === 0) {
+    const uid = arg.slice(2);
+    if (!/^\d+$/.test(uid)) return answerCallback(BOT_TOKEN, cq.id, 'Unrecognized action');
+    const customers = await loadStampCustomers(client);
+    const c = customers.find(function (x) { return String(x.id) === uid; });
+    draft.targetIds = [uid];
+    draft.labels = [c ? stampCustomerLabel(c) : ('id ' + uid)];
+    draft.id = 'bc-' + Date.now();
+    await saveBroadcastDraft(client, draft);
+    await answerCallback(BOT_TOKEN, cq.id, 'Sending...');
+    return runBroadcast(client, BOT_TOKEN, chatId, messageId, draft);
+  }
+  if (arg === 'go') {
+    await answerCallback(BOT_TOKEN, cq.id, 'Sending...');
+    return runBroadcast(client, BOT_TOKEN, chatId, messageId, draft);
+  }
+  return answerCallback(BOT_TOKEN, cq.id, 'Unrecognized action');
 }
 
 async function handleStampCallback(client, BOT_TOKEN, cq, action, arg) {
@@ -786,13 +838,36 @@ async function handleMessage(message, BOT_TOKEN) {
     if (/^\/broadcast\b/i.test(skipCommandText) && message.from && message.chat) {
       if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
       try {
+        const bm = skipCommandText.match(/^\/broadcast(?:@\w+)?\s*([\s\S]*)$/i);
+        let body = ((bm && bm[1]) || '').trim();
+        const handles = [];
+        let hm;
+        while ((hm = body.match(/^@(\w+)\s*/))) { handles.push(hm[1].toLowerCase()); body = body.slice(hm[0].length); }
+        if (!body) {
+          await sendPlainMessage(BOT_TOKEN, message.chat.id, 'Usage:\n/broadcast your message  (preview, then send to all or pick a user)\n/broadcast @username your message  (send to specific user(s))');
+          return;
+        }
         const client = await getClient();
-        const ids = await loadBroadcastRecipients(client);
-        const sentCount = await client.sCard('broadcast:' + BROADCAST_ID + ':sent');
-        const preview = 'Broadcast preview:\n\n' + BROADCAST_TEXT + '\n\nRecipients: ' + ids.length + ' customers' + (sentCount ? ' (' + sentCount + ' already done, only the rest will be sent)' : '') + '. Send now?';
+        const draft = { id: 'bc-' + Date.now(), text: body, targetIds: null, labels: [], missing: [] };
+        if (handles.length) {
+          const customers = await loadStampCustomers(client);
+          const ids = [];
+          handles.forEach(function (h) {
+            const c = customers.find(function (x) { return String(x.username || '').toLowerCase() === h; });
+            if (c && ids.indexOf(String(c.id)) === -1) { ids.push(String(c.id)); draft.labels.push(stampCustomerLabel(c)); }
+            else if (!c) draft.missing.push(h);
+          });
+          if (!ids.length) {
+            await sendPlainMessage(BOT_TOKEN, message.chat.id, 'None of those usernames were found in recent orders: ' + handles.map(function (h) { return '@' + h; }).join(', '));
+            return;
+          }
+          draft.targetIds = ids;
+        }
+        await saveBroadcastDraft(client, draft);
+        const pv = await buildBroadcastPreview(client, draft);
         await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: message.chat.id, text: preview, reply_markup: { inline_keyboard: [[{ text: 'Send to all', callback_data: 'bc:go' }, { text: 'Cancel', callback_data: 'bc:cancel' }]] } }),
+          body: JSON.stringify({ chat_id: message.chat.id, text: pv.text, reply_markup: pv.markup }),
         });
       } catch (err) {
         console.error('/broadcast failed', err);
