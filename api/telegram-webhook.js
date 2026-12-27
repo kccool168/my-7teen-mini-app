@@ -19,6 +19,7 @@ import getClient from './_redis.js';
 import { formatGroupMessage, formatReceiptMessage, groupKeyboard, todayInPhnomPenh, nowTimePhnomPenh, computeSubDates, formatCalendarDate, formatCalendarDateShort } from './_format.js';
 import { pushStatusToSheet } from './_sheets.js';
 import { getSoldOut, setSoldOut, loadMenuItems, resolveMenuItem } from './_menu.js';
+import { isHoliday } from './_holidays.js';
 
 const MONTHS = {
     JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
@@ -214,7 +215,7 @@ function nextQualifyingDate(dates) {
     for (let i = 0; i < 30; i++) {
           cur.setUTCDate(cur.getUTCDate() + 1);
           const iso = cur.toISOString().slice(0, 10);
-          if (dow.has(cur.getUTCDay()) && dates.indexOf(iso) === -1) return iso;
+          if (dow.has(cur.getUTCDay()) && dates.indexOf(iso) === -1 && !isHoliday(iso)) return iso;
     }
     return null;
 }
