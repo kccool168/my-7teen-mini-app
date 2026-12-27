@@ -106,6 +106,8 @@ async function handleCallback(cq, BOT_TOKEN) {
   const staffName = [cq.from && cq.from.first_name, cq.from && cq.from.last_name]
       .filter(Boolean).join(' ') || (cq.from && cq.from.username) || 'Staff';
 
+  if (action === 'bc') return handleBroadcastCallback(client, BOT_TOKEN, cq, orderCode);
+
   if (action === 'stp' || action === 'stpa') {
         return handleStampCallback(client, BOT_TOKEN, cq, action, orderCode);
   }
@@ -568,6 +570,83 @@ async function editStampMessage(BOT_TOKEN, chatId, messageId, text, markup) {
   }
 }
 
+// ---- "/broadcast" (owner only) -- one-off announcement to every customer
+//      the bot knows (anyone with loyalty data or a recent order). Preview +
+//      confirm button first; progress is tracked in Redis so tapping again
+//      resumes instead of re-sending. ----
+const BROADCAST_ID = 'whatsnew-2026-12-27';
+const BROADCAST_TEXT = [
+  '\uD83D\uDE80 What\'s New on 7Teen Cafe - Mini App:',
+  '',
+  '\uD83C\uDF81 Use all your free cups. You can now redeem more than 1 free cup at a time.',
+  '',
+  '\uD83D\uDCC5 Subscribe longer. Choose up to a full month (maximum 24 days), on any days you like. Sundays and public holidays are excluded.',
+  '',
+  '\uD83C\uDF6C Sugar level. It\'s now easier to find and change in your bag.',
+  '',
+  'Open the app to try it. Thank you for ordering with us! \uD83D\uDC99',
+].join('\n');
+
+async function loadBroadcastRecipients(client) {
+  const ids = new Set();
+  for await (const key of client.scanIterator({ MATCH: 'user:*:total', COUNT: 200 })) {
+    const id = String(key).split(':')[1];
+    if (/^\d+$/.test(id)) ids.add(id);
+  }
+  const customers = await loadStampCustomers(client);
+  customers.forEach(function (c) { if (/^\d+$/.test(String(c.id))) ids.add(String(c.id)); });
+  return Array.from(ids);
+}
+
+async function sendBroadcastBatch(client, BOT_TOKEN, ids) {
+  const sentKey = 'broadcast:' + BROADCAST_ID + ':sent';
+  const done = new Set((await client.sMembers(sentKey)).map(String));
+  const todo = ids.filter(function (id) { return !done.has(id); });
+  const start = Date.now();
+  let sent = 0, failed = 0, processed = 0;
+  for (let i = 0; i < todo.length && Date.now() - start < 6500; i += 25) {
+    const chunk = todo.slice(i, i + 25);
+    await Promise.all(chunk.map(async function (id) {
+      try {
+        const r = await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: id, text: BROADCAST_TEXT }),
+        });
+        const j = await r.json();
+        if (j && j.ok) sent++; else failed++;
+      } catch (e) { failed++; }
+      try { await client.sAdd(sentKey, id); } catch (e) {}
+      processed++;
+    }));
+    await new Promise(function (r) { setTimeout(r, 1000); });
+  }
+  return { sent: sent, failed: failed, remaining: todo.length - processed, already: done.size };
+}
+
+async function handleBroadcastCallback(client, BOT_TOKEN, cq, arg) {
+  if (String(cq.from && cq.from.id) !== OWNER_ID) return answerCallback(BOT_TOKEN, cq.id, 'Owner only.', true);
+  const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+  const messageId = cq.message && cq.message.message_id;
+  if (arg === 'cancel') {
+    await editStampMessage(BOT_TOKEN, chatId, messageId, 'Broadcast cancelled. Nothing was sent.', { inline_keyboard: [] });
+    return answerCallback(BOT_TOKEN, cq.id, 'Cancelled');
+  }
+  if (arg !== 'go') return answerCallback(BOT_TOKEN, cq.id, 'Unrecognized action');
+  await answerCallback(BOT_TOKEN, cq.id, 'Sending...');
+  const ids = await loadBroadcastRecipients(client);
+  const res = await sendBroadcastBatch(client, BOT_TOKEN, ids);
+  const total = await client.sCard('broadcast:' + BROADCAST_ID + ':sent');
+  let text = 'Broadcast: ' + total + ' of ' + ids.length + ' customers processed.\nThis round: ' + res.sent + ' delivered, ' + res.failed + ' failed (blocked the bot or never started it).';
+  let markup = { inline_keyboard: [] };
+  if (res.remaining > 0) {
+    text += '\n' + res.remaining + ' still waiting. Tap Continue.';
+    markup = { inline_keyboard: [[{ text: 'Continue sending', callback_data: 'bc:go' }]] };
+  } else {
+    text += '\nDone.';
+  }
+  await editStampMessage(BOT_TOKEN, chatId, messageId, text, markup);
+}
+
 async function handleStampCallback(client, BOT_TOKEN, cq, action, arg) {
   if (String(cq.from && cq.from.id) !== OWNER_ID) return answerCallback(BOT_TOKEN, cq.id, 'Owner only.', true);
   const chatId = cq.message && cq.message.chat && cq.message.chat.id;
@@ -701,6 +780,24 @@ async function handleMessage(message, BOT_TOKEN) {
       }
       const summary = `Reminder sent.\nKnown customers: ${result.knownUsers}\nActive subscribers (skipped): ${result.activeSubscribers}\nAlready ordered since 1PM (skipped): ${result.orderedSince1pm}\nReminded: ${result.reminded}`;
       await sendPlainMessage(BOT_TOKEN, message.chat.id, summary);
+      return;
+    }
+
+    if (/^\/broadcast\b/i.test(skipCommandText) && message.from && message.chat) {
+      if (String(message.from.id) !== OWNER_ID) return; // silently ignore non-owner
+      try {
+        const client = await getClient();
+        const ids = await loadBroadcastRecipients(client);
+        const sentCount = await client.sCard('broadcast:' + BROADCAST_ID + ':sent');
+        const preview = 'Broadcast preview:\n\n' + BROADCAST_TEXT + '\n\nRecipients: ' + ids.length + ' customers' + (sentCount ? ' (' + sentCount + ' already done, only the rest will be sent)' : '') + '. Send now?';
+        await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: message.chat.id, text: preview, reply_markup: { inline_keyboard: [[{ text: 'Send to all', callback_data: 'bc:go' }, { text: 'Cancel', callback_data: 'bc:cancel' }]] } }),
+        });
+      } catch (err) {
+        console.error('/broadcast failed', err);
+        await sendPlainMessage(BOT_TOKEN, message.chat.id, 'Could not prepare the broadcast — please try again.');
+      }
       return;
     }
 
