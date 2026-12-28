@@ -292,22 +292,51 @@ export default async function handler(req, res) {
   let groupNotified = false;
     try {
           const groupMessage = formatGroupMessage(resolvedOrder);
-          const tgRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                            chat_id: GROUP_CHAT_ID, text: groupMessage, parse_mode: 'HTML',
-                            reply_markup: groupKeyboard(resolvedOrder.orderCode, 'pending', resolvedOrder.orderType),
-                  }),
-          });
-          const tgData = await tgRes.json();
-          groupNotified = !!(tgRes.ok && tgData.ok);
+          let tgData = null;
+          const groupKb = groupKeyboard(resolvedOrder.orderCode, 'pending', resolvedOrder.orderType);
+          for (let attempt = 0; attempt < 3 && !groupNotified; attempt++) {
+                  try {
+                          // After a failed first try, fall back to plain text in case the HTML formatting was what Telegram rejected.
+                          const usePlain = attempt >= 1 && tgData && /parse entities/i.test(String(tgData.description || ''));
+                          const payload = { chat_id: GROUP_CHAT_ID, text: usePlain ? groupMessage.replace(/<[^>]+>/g, '') : groupMessage, reply_markup: groupKb };
+                          if (!usePlain) payload.parse_mode = 'HTML';
+                          const tgRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify(payload),
+                          });
+                          tgData = await tgRes.json();
+                          groupNotified = !!(tgRes.ok && tgData.ok);
+                          if (!groupNotified) {
+                                  console.error('Group notify failed (attempt ' + (attempt + 1) + ')', tgData);
+                                  const ra = tgData && tgData.parameters && tgData.parameters.retry_after;
+                                  await new Promise(function (r) { setTimeout(r, Math.min((ra || 1) * 1000, 3000)); });
+                          }
+                  } catch (e) {
+                          console.error('Group notify error (attempt ' + (attempt + 1) + ')', e);
+                          await new Promise(function (r) { setTimeout(r, 1000); });
+                  }
+          }
           if (!groupNotified) {
-                  console.error('Group notify failed', tgData);
-                  return res.status(502).json({ ok: false, error: 'Failed to notify group' });
+                  // Never lose an order: keep it on the server and alert the owner directly.
+                  try {
+                          const client = redisClient || (await getClient());
+                          const orderRecord = Object.assign({}, resolvedOrder, { chatId: GROUP_CHAT_ID, messageId: null, confirmedByName: null, confirmedAt: null, bankRef: null, bankPayer: null, customerChatId: userId2, customerMessageId, stamps, freeCups, stampsNeeded: STAMPS_NEEDED });
+                          await client.set(`order:${resolvedOrder.orderCode}`, JSON.stringify(orderRecord), { EX: ORDER_TTL_SECONDS });
+                          await client.sAdd('pending_orders', resolvedOrder.orderCode);
+                          await pushOrderToSheet(orderRecord);
+                          await pushLoyaltyToSheet(order.customer, stamps, freeCups, lastCupPrice);
+                  } catch (e) { console.error('Fallback save failed', e); }
+                  try {
+                          await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ chat_id: '403684063', text: '\u26A0\uFE0F Order could not be posted to the staff group. Please handle it manually:\n\n' + groupMessage.replace(/<[^>]+>/g, '') }),
+                          });
+                  } catch (e) { console.error('Owner alert failed', e); }
           }
 
-      const messageId = tgData.result && tgData.result.message_id;
+      const messageId = (groupNotified && tgData && tgData.result) ? tgData.result.message_id : null;
           if (messageId != null && resolvedOrder.orderCode) {
                   try {
                             const client = redisClient || (await getClient());
